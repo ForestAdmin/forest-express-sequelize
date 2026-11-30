@@ -48,9 +48,18 @@ function selectSql(model, options) {
 /**
  * A condition matching the rows of model that the query options select, by primary key, so
  * conditions written for one join can be applied from another.
+ *
+ * Returns null, and the caller falls back to filtering the relations on their stored values, when:
+ * - model has no primary key;
+ * - its key is composite and the connection sets `minifyAliases`, which renames the aliases the
+ *   match would name;
+ * - its key is composite and the scope joins a relation under `alias`, which would hide the
+ *   enclosing row from the match.
+ * In that fallback a filter, sort or search on a related field still matches the stored value of
+ * a related record its scope hides, as before related-record scopes were applied. This is a known
+ * limit, kept so these collections behave as they did rather than fail.
  * @param {string} alias the alias model has in the query the condition goes into
- * @returns {*} the condition, or null when model has no primary key to match on, or when its
- *  composite key would be matched through aliases the query minifies
+ * @returns {*} the condition, or null in the cases above
  */
 function primaryKeyCondition(model, { where, include }, alias) {
   const keys = model.primaryKeyAttributes;
@@ -278,7 +287,7 @@ class QueryOptions {
 
       // A scope going through relations of its own is checked by key: nested in this join, its
       // conditions would name the wrong aliases. Where no key can be matched, the relation is
-      // filtered on as stored.
+      // filtered on as stored: see primaryKeyCondition for those cases and what they leave.
       const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
       const condition = primaryKeyCondition(target, scope, alias);
       if (condition) this._relatedScopes[as] = condition;
@@ -288,7 +297,8 @@ class QueryOptions {
   /**
    * The scope that hides related records of a collection, when the server flags it as applying
    * to related records. A collection without a primary key has its related records served as
-   * stored, so it has none.
+   * stored, so it has none: filters, sorts and searches on a relation to it read its stored
+   * values, the fallback primaryKeyCondition describes.
    * @param {sequelize.model} model the related collection
    * @param {*} user the user the scope is resolved for
    * @param {string} timezone timezone of the user (required if the scope filters on dates)
@@ -312,7 +322,8 @@ class QueryOptions {
    * Apply the collection's own scope. Its conditions on related fields compare the related
    * records as stored, which the join applyRelatedScopes restricted no longer holds, so a scope
    * touching such a relation is checked by key. Where no key can be matched, those relations are
-   * filtered on as stored instead.
+   * no longer joined through their scope and the whole query filters on them as stored: see
+   * primaryKeyCondition for those cases and what they leave.
    * @param {*} scope the scope's condition tree
    * @param {string} timezone timezone of the user (required if filtering on dates)
    */
