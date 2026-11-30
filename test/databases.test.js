@@ -4088,6 +4088,33 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(stat.value.countCurrent).toBe(0);
       }));
 
+      it('counts the previous period of a value chart with related records under their own scope', () => withRelatedScopes(async ({ models, options }) => {
+        expect.assertions(1);
+        // Created yesterday, so in the previous period of today. Its user is created today.
+        await models.address.create({ id: 220, city: 'Metz', userId: 100 });
+        await models.address.sequelize.getQueryInterface().bulkUpdate(
+          models.address.getTableName(),
+          { [models.address.rawAttributes.createdAt.field]: new Date(Date.now() - 86400000) },
+          { id: 220 },
+        );
+
+        const stat = await new ValueStatGetter(models.address, {
+          ...baseParams,
+          type: 'Value',
+          sourceCollectionName: 'address',
+          aggregator: 'Count',
+          filter: JSON.stringify({
+            aggregator: 'and',
+            conditions: [
+              { field: 'createdAt', operator: 'today', value: null },
+              firstNameIs('Richard'),
+            ],
+          }),
+        }, options, user).perform();
+
+        expect(stat.value.countPrevious).toBe(1);
+      }, { user: { field: 'createdAt', operator: 'today', value: null } }));
+
       it('does not count a record by a hidden related value in a line chart', () => withRelatedScopes(async ({ models, options }) => {
         expect.assertions(1);
 
@@ -4203,6 +4230,34 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
 
       it('hides related records by a scope going through their own relations', () => withRelatedScopes(async ({ models }) => {
         expect.assertions(2);
+        const [gold, silver] = await models.member.bulkCreate([{ name: 'Ann' }, { name: 'Bob' }]);
+        await models.membership.bulkCreate([
+          { type: 'gold', memberId: gold.id }, { type: 'silver', memberId: silver.id },
+        ]);
+        const [, bobsFriend] = await models.friend.bulkCreate([
+          { name: 'Cid', memberId: gold.id }, { name: 'Dee', memberId: silver.id },
+        ]);
+        const friendsBy = async (operator, value) => {
+          const params = {
+            ...baseParams,
+            fields: { friend: 'id,name,member', member: 'name' },
+            filters: JSON.stringify({ field: 'member:name', operator, value }),
+          };
+          const [records] = await new ResourcesGetter(models.friend, null, params, user).perform();
+          return ids(records);
+        };
+
+        expect(await friendsBy('equal', 'Bob')).toStrictEqual([]);
+        expect(await friendsBy('blank', null)).toStrictEqual([bobsFriend.id]);
+      }, { member: { field: 'membership:type', operator: 'equal', value: 'gold' } }, ['member']));
+
+      it('hides related records by a scope going through their own relations whatever their default scope selects', () => withRelatedScopes(async ({ models }) => {
+        expect.assertions(2);
+        models.member.addScope(
+          'defaultScope',
+          { attributes: ['id', 'name'], order: [['id', 'DESC']] },
+          { override: true },
+        );
         const [gold, silver] = await models.member.bulkCreate([{ name: 'Ann' }, { name: 'Bob' }]);
         await models.membership.bulkCreate([
           { type: 'gold', memberId: gold.id }, { type: 'silver', memberId: silver.id },

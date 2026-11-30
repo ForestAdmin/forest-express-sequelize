@@ -90,11 +90,15 @@ class ValueStatGetter {
       rawInterval.operator, rawInterval.value,
     );
 
-    const newOptions = _.cloneDeepWith(options, (object) => (
-      object && object[rawInterval.field]
-        ? { ...object, [rawInterval.field]: interval }
-        : undefined
-    ));
+    // Only the filter moves to the previous period: the joins keep their related scopes.
+    const newOptions = {
+      ...options,
+      where: _.cloneDeepWith(options.where, (object) => (
+        object && object[rawInterval.field]
+          ? { ...object, [rawInterval.field]: interval }
+          : undefined
+      )),
+    };
 
     return this._getCount(newOptions);
   }

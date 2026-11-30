@@ -11,8 +11,8 @@ const JOIN_CONDITION = Symbol('joinCondition');
 /**
  * The SELECT that model.findAll(options) would run, as SQL to nest in another query. It goes
  * through the steps findAll takes before generating its SQL, so includes and paranoid models read
- * as they do in a list, the model's default scope included. Included models select no column of
- * their own.
+ * as they do in a list, with the model's default scope conditions. Included models select no
+ * column of their own.
  */
 function selectSql(model, options) {
   const withoutAttributes = (includes) => includes?.map((include) => ({
@@ -29,7 +29,15 @@ function selectSql(model, options) {
   };
   if (!selectOptions.include) delete selectOptions.include;
 
-  model._injectScope(selectOptions);
+  // The default scope's conditions, which a join applies too. Its other options would change what
+  // the subquery selects.
+  const scopeWhere = model._scope?.where;
+  if (scopeWhere) {
+    const { AND } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
+    selectOptions.where = selectOptions.where
+      ? { [AND]: [scopeWhere, selectOptions.where] }
+      : scopeWhere;
+  }
   model._conformIncludes(selectOptions, model);
   model._expandIncludeAll(selectOptions);
   if (selectOptions.include) {
