@@ -9,6 +9,41 @@ import QueryUtils from './query';
 const JOIN_CONDITION = Symbol('joinCondition');
 
 /**
+ * The SELECT that model.findAll(options) would run, as SQL to nest in another query. It goes
+ * through the steps findAll takes before generating its SQL, so includes and paranoid models read
+ * as they do in a list, the model's default scope included. Included models select no column of
+ * their own.
+ */
+function selectSql(model, options) {
+  const withoutAttributes = (includes) => includes?.map((include) => ({
+    ...include,
+    attributes: [],
+    ...(include.include && { include: withoutAttributes(include.include) }),
+  }));
+  const selectOptions = {
+    ...options,
+    // The joins read the root alias from `as`, the columns from `tableAs`.
+    ...(options.tableAs && { as: options.tableAs }),
+    include: withoutAttributes(options.include),
+    raw: true,
+  };
+  if (!selectOptions.include) delete selectOptions.include;
+
+  model._injectScope(selectOptions);
+  model._conformIncludes(selectOptions, model);
+  model._expandIncludeAll(selectOptions);
+  if (selectOptions.include) {
+    selectOptions.hasJoin = true;
+    model._validateIncludedElements(selectOptions);
+  }
+  model.sequelize.constructor.Utils.mapFinderOptions(selectOptions, model);
+  model._paranoidClause(model, selectOptions);
+
+  const generator = model.sequelize.getQueryInterface().queryGenerator;
+  return generator.selectQuery(model.getTableName(), selectOptions, model).replace(/;\s*$/, '');
+}
+
+/**
  * Extract all where conditions along the include tree, and bubbles them up to the top in-place.
  * This allows to work around a sequelize quirk that cause nested 'where' to fail when they
  * refer to relation fields from an intermediary include (ie '$book.id$').
@@ -150,6 +185,8 @@ function removeDuplicateAssociations(model, includeList) {
 }
 
 exports.JOIN_CONDITION = JOIN_CONDITION;
+exports.normalizeInclude = normalizeInclude;
+exports.selectSql = selectSql;
 
 exports.postProcess = (model, rawOptions) => {
   if (!rawOptions.include) return rawOptions;

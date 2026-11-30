@@ -13,39 +13,6 @@ import SearchBuilder from './search-builder';
 const TO_ONE = ['HasOne', 'BelongsTo'];
 
 /**
- * The SELECT that model.findAll(options) would run, as SQL to nest in another query. It goes
- * through the steps findAll takes before generating its SQL, so includes and paranoid models read
- * as they do in a list. Included models select no column of their own.
- */
-function selectSql(model, options) {
-  const withoutAttributes = (includes) => includes?.map((include) => ({
-    ...include,
-    attributes: [],
-    ...(include.include && { include: withoutAttributes(include.include) }),
-  }));
-  const selectOptions = {
-    ...options,
-    // The joins read the root alias from `as`, the columns from `tableAs`.
-    ...(options.tableAs && { as: options.tableAs }),
-    include: withoutAttributes(options.include),
-    raw: true,
-  };
-  if (!selectOptions.include) delete selectOptions.include;
-
-  model._conformIncludes(selectOptions, model);
-  model._expandIncludeAll(selectOptions);
-  if (selectOptions.include) {
-    selectOptions.hasJoin = true;
-    model._validateIncludedElements(selectOptions);
-  }
-  model.sequelize.constructor.Utils.mapFinderOptions(selectOptions, model);
-  model._paranoidClause(model, selectOptions);
-
-  const generator = model.sequelize.getQueryInterface().queryGenerator;
-  return generator.selectQuery(model.getTableName(), selectOptions, model).replace(/;\s*$/, '');
-}
-
-/**
  * A condition matching the rows of model that the query options select, by primary key, so
  * conditions written for one join can be applied from another.
  *
@@ -67,7 +34,7 @@ function primaryKeyCondition(model, { where, include }, alias) {
   const { AND, EQ, IN } = Operators.getInstance({ Sequelize: sequelize.constructor });
 
   if (keys.length === 1) {
-    const sql = selectSql(model, { where, include, attributes: keys });
+    const sql = SequelizeCompatibility.selectSql(model, { where, include, attributes: keys });
     return { [keys[0]]: { [IN]: sequelize.literal(`(${sql})`) } };
   }
   if (!keys.length || sequelize.options.minifyAliases) return null;
@@ -82,7 +49,7 @@ function primaryKeyCondition(model, { where, include }, alias) {
   const sameKey = keys.map((key) => ({
     [key]: { [EQ]: sequelize.col(`${alias}.${model.rawAttributes[key].field}`) },
   }));
-  const sql = selectSql(model, {
+  const sql = SequelizeCompatibility.selectSql(model, {
     where: { [AND]: [where, ...sameKey].filter(Boolean) },
     include,
     attributes: keys,
@@ -156,21 +123,19 @@ class QueryOptions {
     const include = [
       ...new QueryBuilder().getIncludes(this._model, fields),
       ...this._customerIncludes,
-    ].map((relation) => {
+    ].map((given) => {
       // Includes added by smart field searches may name the association or the model alone.
-      const as = relation.as ?? relation.association?.as ?? (
-        typeof relation.association === 'string' ? relation.association : _.values(this._model.associations)
-          .find((association) => association.target === (relation.model ?? relation))?.as
-      );
+      const relation = SequelizeCompatibility.normalizeInclude(this._model, given);
+      const as = relation.as ?? relation.association?.as;
       const where = this._relatedScopes[as];
       if (!where) return relation;
 
-      // Not required: a related record the scope hides joins as empty, and its row is kept. A
-      // condition the include brings still filters the rows.
+      // Not required unless the include asks: a related record the scope hides joins as empty, and
+      // its row is kept. A condition the include brings still filters the rows.
       return {
-        ...(relation.model || relation.association ? relation : { model: relation }),
+        ...relation,
         as,
-        required: false,
+        required: relation.required ?? false,
         [SequelizeCompatibility.JOIN_CONDITION]: where,
       };
     });
@@ -366,9 +331,13 @@ class QueryOptions {
       : [association.foreignKey, association.sourceKeyField];
     const operators = Operators.getInstance({ Sequelize: this._Sequelize });
     // Under its own alias, so the condition reaches this query's row even when both are one table.
-    const related = selectSql(target, {
+    const related = SequelizeCompatibility.selectSql(target, {
       attributes: [targetKey],
-      where: { [targetKey]: { [operators.EQ]: this._Sequelize.col(`${this._model.name}.${rootColumn}`) } },
+      where: {
+        // The association's own scope, which Sequelize adds to the join.
+        ...association.scope,
+        [targetKey]: { [operators.EQ]: this._Sequelize.col(`${this._model.name}.${rootColumn}`) },
+      },
       tableAs: 'forest_related',
     });
 

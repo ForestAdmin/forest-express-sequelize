@@ -3753,15 +3753,21 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(ids(records)).toStrictEqual([]);
       }));
 
-      it.each(['model', 'association'])('does not match a hidden related value through a smart field search including the relation by %s', (form) => withRelatedScopes(async ({ models }) => {
+      it.each(['model', 'association', 'name', 'unscoped model'])('does not match a hidden related value through a smart field search including the relation by %s', (form) => withRelatedScopes(async ({ models }) => {
         expect.assertions(1);
         // A smart field searching through the relation, its include naming no alias.
+        const includes = {
+          model: { model: models.user },
+          association: { association: 'user' },
+          name: 'user',
+          'unscoped model': models.user.unscoped(),
+        };
         Interface.Schemas.schemas.address.fields.push({
           field: 'owner',
           type: 'String',
           isVirtual: true,
           search(query, search) {
-            query.include.push(form === 'model' ? { model: models.user } : { association: 'user' });
+            query.include.push(includes[form]);
             query.where[Sequelize.Op.and][0][Sequelize.Op.or].push({ '$user.firstName$': search });
           },
         });
@@ -3788,6 +3794,24 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
 
         expect(ids(records)).toStrictEqual([103]);
+      }));
+
+      it('keeps a smart field search include on a hidden relation required when it asks to be', () => withRelatedScopes(async ({ models }) => {
+        expect.assertions(1);
+        // A smart field search keeping the addresses that have a user.
+        Interface.Schemas.schemas.address.fields.push({
+          field: 'owner',
+          type: 'String',
+          isVirtual: true,
+          search(query) {
+            query.include.push({ model: models.user, required: true });
+          },
+        });
+        const params = { ...baseParams, fields: { address: 'id,city' }, search: 'Lyon' };
+
+        const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
+
+        expect(ids(records)).toStrictEqual([]);
       }));
 
       it('reads related values as stored for code calling the getter itself', () => withRelatedScopes(async ({ models }) => {
@@ -4034,6 +4058,22 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(ids(records)).toStrictEqual([2]);
       }, { card: cardScope }, ['card']));
 
+      it('applies the scope of a collection with a composite key to related values as stored when the query minifies its aliases', () => withRelatedScopes(async ({ models }) => {
+        expect.assertions(1);
+        const { card } = await defineCards(models);
+        const params = { ...baseParams, fields: { card: 'a,b,label,user', user: 'firstName' } };
+        // The connection is shared with the other tests.
+        models.user.sequelize.options.minifyAliases = true;
+        let records;
+        try {
+          [records] = await new ResourcesGetter(card, null, params, user).perform();
+        } finally {
+          models.user.sequelize.options.minifyAliases = false;
+        }
+
+        expect(labels(records)).toStrictEqual(['two']);
+      }, { user: userScope, card: firstNameIs('Zed') }));
+
       it('does not count a record by a hidden related value in a value chart', () => withRelatedScopes(async ({ models, options }) => {
         expect.assertions(1);
 
@@ -4063,6 +4103,56 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
 
         expect(stat.value).toStrictEqual([]);
       }));
+
+      describe('with the charted collection scoped on a hidden related value', () => {
+        const ownScope = { user: userScope, address: firstNameIs('Zed') };
+
+        it('counts it as stored in a value chart', () => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(1);
+
+          const stat = await new ValueStatGetter(models.address, {
+            ...baseParams,
+            type: 'Value',
+            sourceCollectionName: 'address',
+            aggregator: 'Count',
+            filter: null,
+          }, options, user).perform();
+
+          expect(stat.value.countCurrent).toBe(1);
+        }, ownScope));
+
+        it('counts it as stored in a line chart', () => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(1);
+
+          const stat = await new LineStatGetter(models.address, {
+            ...baseParams,
+            type: 'Line',
+            sourceCollectionName: 'address',
+            groupByFieldName: 'createdAt',
+            timeRange: 'Day',
+            aggregator: 'Count',
+            filter: null,
+          }, options, user).perform();
+
+          expect(stat.value.map(({ values }) => values.value)).toStrictEqual([1]);
+        }, ownScope));
+
+        it('counts it as stored in a pie chart', () => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(1);
+
+          const stat = await new PieStatGetter(models.address, {
+            ...baseParams,
+            type: 'Pie',
+            sourceCollectionName: 'address',
+            groupByFieldName: 'city',
+            aggregator: 'Count',
+            filter: null,
+          }, options, user).perform();
+
+          expect(stat.value.map(({ key, value }) => [key, Number(value)]))
+            .toStrictEqual([['Nice', 1]]);
+        }, ownScope));
+      });
 
       it('filters on related values as stored when their scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
         expect.assertions(1);
@@ -4217,6 +4307,68 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(stat.value.map(({ key, value }) => [key, Number(value)]).sort())
           .toStrictEqual([['null', 2], ['shown', 1]]);
       }, { tag: { field: 'name', operator: 'equal', value: 'shown' } }, ['tag']));
+
+      // Places are hidden by their name. A payer's billing place is the one of kind billing, and
+      // places a default scope leaves out read as absent.
+      async function definePlaces(models) {
+        const { sequelize } = models.user;
+        const place = sequelize.define('place', {
+          name: Sequelize.STRING,
+          kind: Sequelize.STRING,
+          payerId: Sequelize.INTEGER,
+          active: Sequelize.BOOLEAN,
+        }, { defaultScope: { where: { active: true } } });
+        const payer = sequelize.define('payer', { name: Sequelize.STRING });
+        payer.hasOne(place, {
+          as: 'billing', foreignKey: 'payerId', scope: { kind: 'billing' }, constraints: false,
+        });
+        await payer.sync({ force: true });
+        await place.sync({ force: true });
+        const schemaOf = (name, fields) => ({
+          name, idField: 'id', primaryKeys: ['id'], isCompositePrimary: false, fields,
+        });
+        Interface.Schemas.schemas.place = schemaOf('place', [
+          { field: 'id', type: 'Number' }, { field: 'name', type: 'String' },
+        ]);
+        Interface.Schemas.schemas.payer = schemaOf('payer', [
+          { field: 'id', type: 'Number' }, { field: 'name', type: 'String' },
+        ]);
+        return { payer, place };
+      }
+      it('keeps records whose related record its relation or default scope leaves out in the empty group of a pie', () => withRelatedScopes(async ({ models, options }) => {
+        expect.assertions(1);
+        const { payer, place } = await definePlaces(models);
+        const [ann, bob, cid, dee] = await payer.bulkCreate([
+          { name: 'Ann' }, { name: 'Bob' }, { name: 'Cid' }, { name: 'Dee' },
+        ]);
+        await place.bulkCreate([
+          {
+            name: 'shown', kind: 'billing', active: true, payerId: ann.id,
+          },
+          {
+            name: 'hidden', kind: 'billing', active: true, payerId: bob.id,
+          },
+          {
+            name: 'hidden', kind: 'shipping', active: true, payerId: cid.id,
+          },
+          {
+            name: 'hidden', kind: 'billing', active: false, payerId: dee.id,
+          },
+        ]);
+
+        const stat = await new PieStatGetter(payer, {
+          ...baseParams,
+          type: 'Pie',
+          sourceCollectionName: 'payer',
+          groupByFieldName: 'billing:name',
+          aggregator: 'Count',
+          filter: null,
+        }, options, user).perform();
+
+        // Cid has a shipping place only, and Dee's billing place is left out by the default scope.
+        expect(stat.value.map(({ key, value }) => [key, Number(value)]).sort())
+          .toStrictEqual([['null', 2], ['shown', 1]]);
+      }, { place: { field: 'name', operator: 'equal', value: 'shown' } }, ['place']));
     });
   });
 });
