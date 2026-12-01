@@ -29,9 +29,12 @@ function selectSql(model, options) {
   };
   if (!selectOptions.include) delete selectOptions.include;
 
-  // The default scope's conditions, which a join applies too. Its other options would change what
-  // the subquery selects.
+  // The default scope's conditions and paranoid choice, which a join applies too. Its other options
+  // would change what the subquery selects.
+  // ponytail: a default scope's includes are left out, so a related record only they leave out
+  // reads as present here; carry them over if such scopes show up on flagged collections.
   const scopeWhere = model._scope?.where;
+  if (model._scope?.paranoid === false) selectOptions.paranoid = false;
   if (scopeWhere) {
     const { AND } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
     selectOptions.where = selectOptions.where

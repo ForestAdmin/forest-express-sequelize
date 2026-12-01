@@ -4363,6 +4363,47 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           .toStrictEqual([['null', 2], ['shown', 1]]);
       }, { tag: { field: 'name', operator: 'equal', value: 'shown' } }, ['tag']));
 
+
+      it('leaves records whose soft-deleted related record a default scope shows out of a pie when its scope hides it', () => withRelatedScopes(async ({ models, options }) => {
+        expect.assertions(1);
+        const { sequelize } = models.user;
+        const tag = sequelize.define('tag', { name: Sequelize.STRING }, {
+          paranoid: true, defaultScope: { paranoid: false },
+        });
+        const sticker = sequelize.define('sticker', { tagId: Sequelize.INTEGER });
+        sticker.belongsTo(tag, { constraints: false });
+        await sticker.drop();
+        await tag.sync({ force: true });
+        await sticker.sync({ force: true });
+        const schemaOf = (name, fields) => ({
+          name, idField: 'id', primaryKeys: ['id'], isCompositePrimary: false, fields,
+        });
+        Interface.Schemas.schemas.tag = schemaOf('tag', [
+          { field: 'id', type: 'Number' }, { field: 'name', type: 'String' },
+        ]);
+        Interface.Schemas.schemas.sticker = schemaOf('sticker', [
+          { field: 'id', type: 'Number' }, { field: 'tag', type: 'Number', reference: 'tag.id' },
+        ]);
+        const [shown, hidden, gone] = await tag.bulkCreate([
+          { name: 'shown' }, { name: 'hidden' }, { name: 'gone' },
+        ]);
+        await gone.destroy();
+        await sticker.bulkCreate([
+          { tagId: shown.id }, { tagId: hidden.id }, { tagId: gone.id }, { tagId: null },
+        ]);
+
+        const stat = await new PieStatGetter(sticker, {
+          ...baseParams,
+          type: 'Pie',
+          sourceCollectionName: 'sticker',
+          groupByFieldName: 'tag:name',
+          aggregator: 'Count',
+          filter: null,
+        }, options, user).perform();
+
+        expect(stat.value.map(({ key, value }) => [key, Number(value)]).sort())
+          .toStrictEqual([['null', 1], ['shown', 1]]);
+      }, { tag: { field: 'name', operator: 'equal', value: 'shown' } }, ['tag']));
       // Places are hidden by their name. A payer's billing place is the one of kind billing, and
       // places a default scope leaves out read as absent.
       async function definePlaces(models) {
