@@ -22,9 +22,6 @@ const TO_ONE = ['HasOne', 'BelongsTo'];
  *   match would name;
  * - its key is composite and the scope joins a relation under `alias`, which would hide the
  *   enclosing row from the match.
- * In that fallback a filter, sort or search on a related field still matches the stored value of
- * a related record its scope hides, as before related-record scopes were applied. This is a known
- * limit, kept so these collections behave as they did rather than fail.
  * @param {string} alias the alias model has in the query the condition goes into
  * @returns {*} the condition, or null in the cases above
  */
@@ -252,7 +249,7 @@ class QueryOptions {
 
       // A scope going through relations of its own is checked by key: nested in this join, its
       // conditions would name the wrong aliases. Where no key can be matched, the relation is
-      // filtered on as stored: see primaryKeyCondition for those cases and what they leave.
+      // filtered on as stored: see primaryKeyCondition for those cases.
       const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
       const condition = primaryKeyCondition(target, scope, alias);
       if (condition) this._relatedScopes[as] = condition;
@@ -288,7 +285,7 @@ class QueryOptions {
    * records as stored, which the join applyRelatedScopes restricted no longer holds, so a scope
    * touching such a relation is checked by key. Where no key can be matched, those relations are
    * no longer joined through their scope and the whole query filters on them as stored: see
-   * primaryKeyCondition for those cases and what they leave.
+   * primaryKeyCondition for those cases.
    * @param {*} scope the scope's condition tree
    * @param {string} timezone timezone of the user (required if filtering on dates)
    */
