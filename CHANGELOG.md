@@ -1,3 +1,10 @@
+## [9.7.2](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.1...v9.7.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** bump forest-express to 10.10.3 ([#1161](https://github.com/ForestAdmin/forest-express-sequelize/issues/1161)) ([1fd3006](https://github.com/ForestAdmin/forest-express-sequelize/commit/1fd300634099a8b9fd3c15ea961196c7a6a81ddc))
+
 ## [9.7.1](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.0...v9.7.1) (2026-12-01)
 
 
