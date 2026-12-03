@@ -41,7 +41,8 @@ function selectSql(model, options) {
       ? { [AND]: [scopeWhere, selectOptions.where] }
       : scopeWhere;
   }
-  model._conformIncludes(selectOptions, model);
+  // Sequelize 4 names this step _conformOptions, which also expands object-shaped attributes.
+  (model._conformIncludes ?? model._conformOptions).call(model, selectOptions, model);
   model._expandIncludeAll(selectOptions);
   if (selectOptions.include) {
     selectOptions.hasJoin = true;
@@ -50,7 +51,8 @@ function selectSql(model, options) {
   model.sequelize.constructor.Utils.mapFinderOptions(selectOptions, model);
   model._paranoidClause(model, selectOptions);
 
-  const generator = model.sequelize.getQueryInterface().queryGenerator;
+  const queryInterface = model.sequelize.getQueryInterface();
+  const generator = queryInterface.queryGenerator ?? queryInterface.QueryGenerator;
   return generator.selectQuery(model.getTableName(), selectOptions, model).replace(/;\s*$/, '');
 }
 

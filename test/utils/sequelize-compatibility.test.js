@@ -1,4 +1,4 @@
-const { JOIN_CONDITION, postProcess } = require('../../src/utils/sequelize-compatibility');
+const { JOIN_CONDITION, postProcess, selectSql } = require('../../src/utils/sequelize-compatibility');
 
 const sequelize = { constructor: { version: '4.44.4' } };
 const Model = {
@@ -317,6 +317,30 @@ describe('utils > sequelize-compatibility', () => {
 
         expect(() => postProcess(Model, { include })).not.toThrow();
       });
+    });
+  });
+
+  describe('selectSql', () => {
+    it('goes through the internal steps under their Sequelize 4 names', () => {
+      expect.assertions(2);
+      const selectQuery = jest.fn(() => 'SELECT "id" FROM "addresses";');
+      // A model exposing only the names Sequelize 4 gives these steps.
+      const model = {
+        _conformOptions: jest.fn(),
+        _expandIncludeAll: jest.fn(),
+        _paranoidClause: jest.fn(),
+        getTableName: () => 'addresses',
+        sequelize: {
+          constructor: { Utils: { mapFinderOptions: jest.fn() } },
+          getQueryInterface: () => ({ QueryGenerator: { selectQuery } }),
+        },
+      };
+
+      const sql = selectSql(model, { attributes: ['id'] });
+
+      expect(sql).toBe('SELECT "id" FROM "addresses"');
+      expect(model._conformOptions)
+        .toHaveBeenCalledWith(expect.objectContaining({ attributes: ['id'] }), model);
     });
   });
 });
