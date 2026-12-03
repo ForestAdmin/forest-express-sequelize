@@ -3,6 +3,60 @@ import Operators from './operators';
 import QueryUtils from './query';
 
 /**
+ * Holds the condition of an include's join: it restricts which related record joins, never which
+ * rows are returned. The include's own `where` is bubbled up as usual, then replaced by it.
+ */
+const JOIN_CONDITION = Symbol('joinCondition');
+
+/**
+ * The SELECT that model.findAll(options) would run, as SQL to nest in another query. It goes
+ * through the steps findAll takes before generating its SQL, so includes and paranoid models read
+ * as they do in a list, with the model's default scope conditions. Included models select no
+ * column of their own.
+ */
+function selectSql(model, options) {
+  const withoutAttributes = (includes) => includes?.map((include) => ({
+    ...include,
+    attributes: [],
+    ...(include.include && { include: withoutAttributes(include.include) }),
+  }));
+  const selectOptions = {
+    ...options,
+    // The joins read the root alias from `as`, the columns from `tableAs`.
+    ...(options.tableAs && { as: options.tableAs }),
+    include: withoutAttributes(options.include),
+    raw: true,
+  };
+  if (!selectOptions.include) delete selectOptions.include;
+
+  // The default scope's conditions and paranoid choice, which a join applies too. Its other options
+  // would change what the subquery selects.
+  // ponytail: a default scope's includes are left out, so a related record only they leave out
+  // reads as present here; carry them over if such scopes show up on flagged collections.
+  const scopeWhere = model._scope?.where;
+  if (model._scope?.paranoid === false) selectOptions.paranoid = false;
+  if (scopeWhere) {
+    const { AND } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
+    selectOptions.where = selectOptions.where
+      ? { [AND]: [scopeWhere, selectOptions.where] }
+      : scopeWhere;
+  }
+  // Sequelize 4 names this step _conformOptions, which also expands object-shaped attributes.
+  (model._conformIncludes ?? model._conformOptions).call(model, selectOptions, model);
+  model._expandIncludeAll(selectOptions);
+  if (selectOptions.include) {
+    selectOptions.hasJoin = true;
+    model._validateIncludedElements(selectOptions);
+  }
+  model.sequelize.constructor.Utils.mapFinderOptions(selectOptions, model);
+  model._paranoidClause(model, selectOptions);
+
+  const queryInterface = model.sequelize.getQueryInterface();
+  const generator = queryInterface.queryGenerator ?? queryInterface.QueryGenerator;
+  return generator.selectQuery(model.getTableName(), selectOptions, model).replace(/;\s*$/, '');
+}
+
+/**
  * Extract all where conditions along the include tree, and bubbles them up to the top in-place.
  * This allows to work around a sequelize quirk that cause nested 'where' to fail when they
  * refer to relation fields from an intermediary include (ie '$book.id$').
@@ -18,7 +72,8 @@ function bubbleWheresInPlace(operators, options) {
   parentIncludeList.forEach((include) => {
     bubbleWheresInPlace(operators, include);
 
-    if (include.where) {
+    // Already the join condition when the include is processed a second time.
+    if (include.where && include.where !== include[JOIN_CONDITION]) {
       const newWhere = ObjectTools.mapKeysDeep(include.where, (key) => {
         // Targeting a nested field, simply nest it deeper.
         if (key[0] === '$' && key[key.length - 1] === '$') {
@@ -33,6 +88,8 @@ function bubbleWheresInPlace(operators, options) {
       options.where = QueryUtils.mergeWhere(operators, options.where, newWhere);
       delete include.where;
     }
+
+    if (include[JOIN_CONDITION]) include.where = include[JOIN_CONDITION];
   });
 }
 
@@ -139,6 +196,10 @@ function removeDuplicateAssociations(model, includeList) {
     }
   });
 }
+
+exports.JOIN_CONDITION = JOIN_CONDITION;
+exports.normalizeInclude = normalizeInclude;
+exports.selectSql = selectSql;
 
 exports.postProcess = (model, rawOptions) => {
   if (!rawOptions.include) return rawOptions;

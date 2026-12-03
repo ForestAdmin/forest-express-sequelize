@@ -46,12 +46,12 @@ function PieStatGetter(model, params, options, user) {
     return params.aggregator.toLowerCase();
   }
 
-  function getAggregateField() {
+  function getAggregateField(queryOptions) {
     // NOTICE: As MySQL cannot support COUNT(table_name.*) syntax, fieldName cannot be '*'.
     const fieldName = params.aggregateFieldName
       || schema.primaryKeys[0]
       || schema.fields[0].field;
-    return `${schema.name}.${Orm.getColumnName(schema, fieldName)}`;
+    return queryOptions.aggregateColumn(fieldName);
   }
 
   function getGroupBy() {
@@ -85,15 +85,20 @@ function PieStatGetter(model, params, options, user) {
     const scopeFilters = await scopeManager.getScopeForUser(user, model.name, true);
 
     const queryOptions = new QueryOptions(model, { includeRelations: true });
+    await queryOptions.applyRelatedScopes(user, timezone);
+    if (associationSplit) await queryOptions.excludeHiddenRelated(associationSplit[0]);
     await queryOptions.filterByConditionTree(filter, timezone);
-    await queryOptions.filterByConditionTree(scopeFilters, timezone);
+    await queryOptions.filterByScope(scopeFilters, timezone);
 
     const sequelizeOptions = {
       ...queryOptions.sequelizeOptions,
       attributes: [
         [options.Sequelize.col(groupByField), ALIAS_GROUP_BY],
         [
-          options.Sequelize.fn(getAggregate(), options.Sequelize.col(getAggregateField())),
+          options.Sequelize.fn(
+            getAggregate(),
+            options.Sequelize.col(getAggregateField(queryOptions)),
+          ),
           ALIAS_AGGREGATE,
         ],
       ],

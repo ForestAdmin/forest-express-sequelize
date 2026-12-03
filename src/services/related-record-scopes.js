@@ -1,5 +1,5 @@
 import { pick } from 'lodash';
-import { logger, scopeManager } from 'forest-express';
+import { logger } from 'forest-express';
 import Operators from '../utils/operators';
 import QueryUtils from '../utils/query';
 import QueryOptions from './query-options';
@@ -29,10 +29,9 @@ async function redactRelatedRecords(model, records, user, timezone) {
     let visibleKeys;
 
     try {
-      // A forest-express release without the lookup reads as not flagged.
-      if (!await scopeManager.scopeAppliesToRelatedRecords?.(user, target.name)) return;
-      // Without a primary key the loaded records cannot be matched: they are served as before.
-      if (!primaryKeys.length) return;
+      // Not flagged, or without a primary key to match the loaded records: served as stored.
+      const scope = await QueryOptions.getRelatedScope(target, user, timezone);
+      if (!scope) return;
 
       const operators = Operators.getInstance({ Sequelize: target.sequelize.constructor });
       // Built from the raw key values, so composite keys need no packing into strings.
@@ -40,15 +39,9 @@ async function redactRelatedRecords(model, records, user, timezone) {
         ? { [primaryKeys[0]]: [...new Set(loaded.map((record) => record[as][primaryKeys[0]]))] }
         : { [operators.OR]: loaded.map((record) => pick(record[as], primaryKeys)) };
 
-      const queryOptions = new QueryOptions(target);
-      await queryOptions.filterByConditionTree(
-        await scopeManager.getScopeForUser(user, target.name, true),
-        timezone,
-      );
-      const { where, include } = queryOptions.sequelizeOptions;
       const visible = await target.unscoped().findAll({
-        where: QueryUtils.mergeWhere(operators, idsWhere, where),
-        include,
+        where: QueryUtils.mergeWhere(operators, idsWhere, scope.where),
+        ...(scope.include && { include: scope.include }),
         attributes: primaryKeys,
       });
       visibleKeys = new Set(visible.map(keyOf));
@@ -70,4 +63,56 @@ async function redactRelatedRecords(model, records, user, timezone) {
   return records;
 }
 
-module.exports = redactRelatedRecords;
+/**
+ * Empties a BelongsTo foreign key the request names in its fields when the related record it
+ * points to is outside its collection's scope, flagged as applying to related records, so the key
+ * reads as the relation is served. A key that is part of the primary key is kept. Each relation is
+ * checked with one query under its scope, restricted to the keys of the loaded records.
+ * @param {string} [fields] the comma-separated fields requested on model
+ */
+async function redactForeignKeys(model, records, fields, user, timezone) {
+  const requested = fields?.split(',') ?? [];
+  const keyColumns = model.primaryKeyAttributes.map((key) => model.rawAttributes[key].field);
+  const associations = Object.values(model.associations).filter((association) => (
+    association.associationType === 'BelongsTo'
+      && !keyColumns.includes(association.identifierField)
+      && [association.foreignKey, association.identifierField]
+        .some((key) => requested.includes(key))
+  ));
+
+  await Promise.all(associations.map(async ({ foreignKey, targetKey, target }) => {
+    const keys = [...new Set(records.map((record) => record?.[foreignKey]))]
+      .filter((key) => key !== null && key !== undefined);
+    if (!keys.length) return;
+
+    let visibleKeys;
+    try {
+      const scope = await QueryOptions.getRelatedScope(target, user, timezone);
+      if (!scope) return;
+
+      const operators = Operators.getInstance({ Sequelize: target.sequelize.constructor });
+      const visible = await target.unscoped().findAll({
+        where: QueryUtils.mergeWhere(operators, { [targetKey]: keys }, scope.where),
+        ...(scope.include && { include: scope.include }),
+        attributes: [targetKey],
+      });
+      visibleKeys = new Set(visible.map((record) => String(record[targetKey])));
+    } catch (error) {
+      logger.warn(
+        `Keys of related ${target.name} records served empty, their scope could not be checked: ${error.message}`,
+      );
+      visibleKeys = new Set();
+    }
+
+    records
+      .filter((record) => keys.includes(record?.[foreignKey])
+        && !visibleKeys.has(String(record[foreignKey])))
+      .forEach((record) => {
+        record[foreignKey] = null;
+        if (record.dataValues) record.dataValues[foreignKey] = null;
+      });
+  }));
+}
+
+export { redactForeignKeys };
+export default redactRelatedRecords;
