@@ -1,5 +1,4 @@
 const _ = require('lodash');
-const { scopeManager } = require('forest-express');
 const orm = require('../utils/orm');
 const associationRecord = require('../utils/association-record');
 const Operators = require('../utils/operators');
@@ -41,16 +40,6 @@ class BelongsToUpdater {
     return targetKey;
   }
 
-  async _scopedOptions(target) {
-    const { user, timezone } = this.scopeContext;
-    const queryOptions = new QueryOptions(target);
-    await queryOptions.filterByConditionTree(
-      await scopeManager.getScopeForUser(user, target.name, true),
-      timezone,
-    );
-    return queryOptions.sequelizeOptions;
-  }
-
   /**
    * Unlike the setter, a record linked so far outside the scope stays linked, so the parent may
    * end up with two linked records, as on the v2 agent.
@@ -65,18 +54,19 @@ class BelongsToUpdater {
     const newId = this.data?.data?.id ?? null;
     const primaryKey = target.primaryKeyAttribute;
     const operators = Operators.getInstance({ Sequelize: target.sequelize.constructor });
-    const { where: scopeWhere, include } = await this._scopedOptions(target);
-    const findInScope = (where) => target.unscoped().findAll({
+    const { user, timezone } = this.scopeContext;
+    const { where: scopeWhere, include } = await QueryOptions.getScope(target, user, timezone);
+    const inScope = (where) => target.unscoped().findAll({
       where: QueryUtils.mergeWhere(operators, where, scopeWhere),
       include,
     });
 
-    const linked = await findInScope({
+    const linked = await inScope({
       [foreignKey]: parentValue,
       ...associationScope,
       ...(newId === null ? {} : { [primaryKey]: { [operators.NE]: newId } }),
     });
-    const [newRecord] = newId === null ? [] : await findInScope({ [primaryKey]: newId });
+    const [newRecord] = newId === null ? [] : await inScope({ [primaryKey]: newId });
 
     // Saved one by one, so model hooks run as they do through the setter.
     await linked.reduce(async (previous, linkedRecord) => {
@@ -89,7 +79,8 @@ class BelongsToUpdater {
     if (!newRecord || _.isMatch(newRecord.get(), link)) return;
 
     newRecord.set(link);
-    await newRecord.save({ fields: Object.keys(link) });
+    // No field list, so the fields a save hook changes are saved too, as through the setter.
+    await newRecord.save();
   }
 
   async perform() {

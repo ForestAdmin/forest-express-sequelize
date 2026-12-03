@@ -216,12 +216,23 @@ describe('services > belongs-to-updater', () => {
         ...inFrance,
       });
       expect(Passport.findAll.mock.calls[1][0].where).toStrictEqual({ id: '11', ...inFrance });
+      expect(scopeManager.getScopeForUser).toHaveBeenCalledWith(user, 'passports', true);
       expect(savedValues(save, 'personCode')).toStrictEqual([[10, null], [11, 'p-1']]);
-      expect(save.mock.calls.map(([options]) => options))
-        .toStrictEqual([{ fields: ['personCode'] }, { fields: ['personCode'] }]);
     });
 
-    it('leaves a linked record outside the scope linked and still links the new one', async () => {
+    it('saves the link without a field list, so the columns a save hook changes are saved too', async () => {
+      expect.hasAssertions();
+      const { Person, save } = setup({
+        linked: [{ id: 10, country: 'FR', personCode: 'p-1' }],
+        newRecords: [{ id: 11, country: 'FR', personCode: null }],
+      });
+
+      await perform(Person, 'passport', '11');
+
+      expect(save.mock.calls).toStrictEqual([[{ fields: ['personCode'] }], []]);
+    });
+
+    it('links the new record when no in-scope record is linked to the parent', async () => {
       expect.hasAssertions();
       const { Person, save } = setup({
         linked: [],
@@ -307,7 +318,7 @@ describe('services > belongs-to-updater', () => {
       });
       expect(save.mock.instances.map((picture) => [picture.id, picture.ownerId, picture.ownerType]))
         .toStrictEqual([[20, null, 'person'], [21, 1, 'person']]);
-      expect(save.mock.calls[1][0]).toStrictEqual({ fields: ['ownerId', 'ownerType'] });
+      expect(save.mock.calls[1]).toStrictEqual([]);
     });
 
     it('keeps the association setter when forest-express passes no scope context', async () => {
