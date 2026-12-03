@@ -34,12 +34,12 @@ function LineStatGetter(model, params, options, user) {
   const schema = Schemas.schemas[model.name];
   const timeRange = params.timeRange.toLowerCase();
 
-  function getAggregateField() {
+  function getAggregateField(queryOptions) {
     // NOTICE: As MySQL cannot support COUNT(table_name.*) syntax, fieldName cannot be '*'.
     const fieldName = params.aggregateFieldName
       || schema.primaryKeys[0]
       || schema.fields[0].field;
-    return `${schema.name}.${Orm.getColumnName(schema, fieldName)}`;
+    return queryOptions.aggregateColumn(fieldName);
   }
 
   function getGroupByDateField() {
@@ -232,11 +232,11 @@ ${groupByDateFieldFormated}), 'yyyy-MM-dd 00:00:00')`);
     return records;
   }
 
-  function getAggregate() {
+  function getAggregate(queryOptions) {
     return [
       options.Sequelize.fn(
         params.aggregator.toLowerCase(),
-        options.Sequelize.col(getAggregateField()),
+        options.Sequelize.col(getAggregateField(queryOptions)),
       ),
       'value',
     ];
@@ -265,7 +265,7 @@ ${groupByDateFieldFormated}), 'yyyy-MM-dd 00:00:00')`);
 
     const sequelizeOptions = {
       ...queryOptions.sequelizeOptions,
-      attributes: [getGroupByDateInterval(timezone), getAggregate()],
+      attributes: [getGroupByDateInterval(timezone), getAggregate(queryOptions)],
       group: getGroupBy(),
       order: getOrder(),
       raw: true,

@@ -4465,6 +4465,86 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(stat.value.map(({ key, value }) => [key, Number(value)]).sort())
           .toStrictEqual([['null', 2], ['shown', 1]]);
       }, { place: { field: 'name', operator: 'equal', value: 'shown' } }, ['place']));
+
+      describe('on the foreign key of a relation', () => {
+        const byUserId = (operator, value) => ({
+          ...listParams, filters: JSON.stringify({ field: 'userId', operator, value }),
+        });
+        const valueOfUserId = (models, options, aggregator) => new ValueStatGetter(models.address, {
+          ...baseParams,
+          type: 'Value',
+          sourceCollectionName: 'address',
+          aggregator,
+          aggregateFieldName: 'userId',
+          filter: null,
+        }, options, user).perform();
+
+        it.each([
+          [201, []],
+          [100, [100, 101, 102, 103]],
+        ])('filters on the foreign key %s as the relation is served', (value, expected) => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const params = byUserId('equal', value);
+
+          const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
+          const count = await new ResourcesGetter(models.address, null, params, user).count();
+
+          expect(ids(records).sort()).toStrictEqual(expected);
+          expect(count).toBe(expected.length);
+        }));
+
+        it('reads the foreign key of a record whose related record is hidden as blank', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const params = byUserId('blank', null);
+
+          const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
+
+          expect(ids(records).sort()).toStrictEqual([104, 210, 211]);
+        }));
+
+        it.each(['userId', '-userId'])('sorts records whose related record is hidden with the empty ones on %s', (sort) => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          // A hidden user ordered before the visible one by its key.
+          await models.user.create({ primaryId: 50, firstName: 'Amy' });
+          await models.address.create({ id: 212, city: 'Metz', userId: 50 });
+
+          const params = { ...listParams, sort };
+          const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
+          const emptyPositions = ids(records)
+            .map((id, position) => ([104, 210, 211, 212].includes(id) ? position : null))
+            .filter((position) => position !== null);
+
+          expect(emptyPositions[3] - emptyPositions[0]).toBe(3);
+        }));
+
+        it.each([['Count', 4], ['Sum', 400]])('aggregates the foreign key with %s as the relation is served', (aggregator, expected) => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(1);
+
+          const stat = await valueOfUserId(models, options, aggregator);
+
+          expect(Number(stat.value.countCurrent)).toBe(expected);
+        }));
+
+        it('applies the scope of the listed collection to the foreign key as stored', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+
+          const [records] = await new ResourcesGetter(models.address, null, listParams, user)
+            .perform();
+
+          expect(ids(records)).toStrictEqual([211]);
+        }, { user: userScope, address: { field: 'userId', operator: 'equal', value: 201 } }));
+
+        it('reads the foreign key as stored when the related scope does not apply to related records', () => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(2);
+          const params = byUserId('equal', 201);
+
+          const [records] = await new ResourcesGetter(models.address, null, params, user).perform();
+          const stat = await valueOfUserId(models, options, 'Sum');
+
+          expect(ids(records)).toStrictEqual([211]);
+          expect(Number(stat.value.countCurrent)).toBe(801);
+        }, { user: userScope }, []));
+      });
     });
   });
 });

@@ -1,7 +1,10 @@
-import { logger, Schemas, scopeManager } from 'forest-express';
+import {
+  BaseFiltersParser, logger, Schemas, scopeManager,
+} from 'forest-express';
 import _ from 'lodash';
 import { isMSSQL } from '../utils/database';
 import Operators from '../utils/operators';
+import Orm from '../utils/orm';
 import QueryUtils from '../utils/query';
 import SequelizeCompatibility from '../utils/sequelize-compatibility';
 import { ErrorHTTP422 } from './errors';
@@ -221,6 +224,21 @@ class QueryOptions {
   async filterByConditionTree(filters, timezone) {
     if (!filters) return;
 
+    // A foreign key of a relation joined through its scope is read as the relation is served.
+    const readKeys = (node) => {
+      if (Array.isArray(node?.conditions)) {
+        return { ...node, conditions: node.conditions.map(readKeys) };
+      }
+      const association = this._scopedForeignKey(node?.field);
+      return association ? { ...node, field: `${association.as}:${association.targetKey}` } : node;
+    };
+    await this._filterByTree(readKeys(BaseFiltersParser.parseFiltersString(filters)), timezone);
+  }
+
+  /** Apply a condition tree, reading every field as stored. */
+  async _filterByTree(filters, timezone) {
+    if (!filters) return;
+
     const filterParser = new FiltersParser(this._schema, timezone, { Sequelize: this._Sequelize });
     const whereClause = await filterParser.perform(filters);
     this._where.push(whereClause);
@@ -295,7 +313,7 @@ class QueryOptions {
         .getAssociations(scope)).filter((as) => this._relatedScopes[as])
       : [];
     if (!hiddenRelated.length) {
-      await this.filterByConditionTree(scope, timezone);
+      await this._filterByTree(scope, timezone);
       return;
     }
 
@@ -310,7 +328,33 @@ class QueryOptions {
     }
 
     hiddenRelated.forEach((as) => delete this._relatedScopes[as]);
-    await this.filterByConditionTree(scope, timezone);
+    await this._filterByTree(scope, timezone);
+  }
+
+  /**
+   * The BelongsTo association joined through its scope whose foreign key is `field`, if any. A
+   * foreign key that is also a primary key is read as stored.
+   * @param {string} field a field name of this collection
+   */
+  _scopedForeignKey(field) {
+    if (this._model.primaryKeyAttributes.includes(field)) return undefined;
+    return _.values(this._model.associations).find((association) => (
+      association.associationType === 'BelongsTo'
+        && this._relatedScopes[association.as]
+        && [association.foreignKey, association.identifierField].includes(field)
+    ));
+  }
+
+  /**
+   * The column a chart aggregates for a field of this collection. The foreign key of a relation
+   * joined through its scope reads the related key, as the relation is served.
+   * @param {string} fieldName a field name of this collection
+   */
+  aggregateColumn(fieldName) {
+    const association = this._scopedForeignKey(fieldName);
+    return association
+      ? `${association.as}.${association.targetKeyField}`
+      : `${this._model.name}.${Orm.getColumnName(this._schema, fieldName)}`;
   }
 
   /**
@@ -430,9 +474,11 @@ class QueryOptions {
     if (!sortString) return;
 
     sortString.split(',').filter(Boolean).forEach((sortChunk) => {
-      const [sortField, order] = sortChunk[0] === '-'
+      const [field, order] = sortChunk[0] === '-'
         ? [sortChunk.substring(1), 'DESC']
         : [sortChunk, 'ASC'];
+      const association = this._scopedForeignKey(field);
+      const sortField = association ? `${association.as}.${association.targetKey}` : field;
 
       if (sortField.includes('.')) {
         // Sort on the belongsTo displayed field

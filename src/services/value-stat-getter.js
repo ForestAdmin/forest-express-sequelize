@@ -2,7 +2,6 @@ import Promise from 'bluebird';
 import { BaseOperatorDateParser, Schemas, scopeManager } from 'forest-express';
 import _ from 'lodash';
 import Operators from '../utils/operators';
-import Orm from '../utils/orm';
 import FiltersParser from './filters-parser';
 import QueryOptions from './query-options';
 
@@ -25,14 +24,12 @@ class ValueStatGetter {
     return this._params.aggregator.toLowerCase();
   }
 
-  /** Column name we're aggregating on */
-  get _aggregateField() {
+  /** Field name we're aggregating on */
+  get _aggregateFieldName() {
     // NOTICE: As MySQL cannot support COUNT(table_name.*) syntax, fieldName cannot be '*'.
-    const fieldName = this._params.aggregateFieldName
+    return this._params.aggregateFieldName
       || this._schema.primaryKeys[0]
       || this._schema.fields[0].field;
-
-    return `${this._schema.name}.${Orm.getColumnName(this._schema, fieldName)}`;
   }
 
   async perform() {
@@ -43,6 +40,7 @@ class ValueStatGetter {
     await queryOptions.applyRelatedScopes(this._user, timezone);
     await queryOptions.filterByConditionTree(filter, timezone);
     await queryOptions.filterByScope(scopeFilters, timezone);
+    this._aggregateField = queryOptions.aggregateColumn(this._aggregateFieldName);
 
     // No attributes should be retrieved from relations for the group by to work.
     const options = queryOptions.sequelizeOptions;
