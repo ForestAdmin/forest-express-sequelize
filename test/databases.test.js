@@ -10,6 +10,7 @@ const PieStatGetter = require('../src/services/pie-stat-getter');
 const LineStatGetter = require('../src/services/line-stat-getter');
 const ValueStatGetter = require('../src/services/value-stat-getter');
 const ResourcesGetter = require('../src/services/resources-getter');
+const ResourcesExporter = require('../src/services/resources-exporter');
 const ResourceGetter = require('../src/services/resource-getter');
 const ResourceCreator = require('../src/services/resource-creator');
 const ResourceUpdater = require('../src/services/resource-updater');
@@ -4533,6 +4534,69 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
 
           expect(ids(records)).toStrictEqual([211]);
         }, { user: userScope, address: { field: 'userId', operator: 'equal', value: 201 } }));
+
+        describe('in an export', () => {
+          // Cells as the CSV export writes them: the record's value for each requested field.
+          async function exportCells(model, fields, columns) {
+            const { fields: schemaFields } = Interface.Schemas.schemas[model.name];
+            schemaFields.push({ field: 'label', isVirtual: true, type: 'String' });
+            const rows = [];
+            try {
+              await new ResourcesExporter(model, null, { ...baseParams, fields }, null, user)
+                .perform(async (records) => {
+                  rows.push(...records.map((record) => columns.map((column) => {
+                    const value = record[column];
+                    return value === null || value === undefined ? '' : String(value);
+                  })));
+                });
+            } finally {
+              schemaFields.pop();
+            }
+            return rows.sort((a, b) => Number(a[0]) - Number(b[0]));
+          }
+          const expectedKeys = [
+            ['100', '100'], ['101', '100'], ['102', '100'], ['103', '100'],
+            ['104', ''], ['210', ''], ['211', ''],
+          ];
+
+          it('empties the foreign key of a record whose related record is hidden', () => withRelatedScopes(async ({ models }) => {
+            expect.assertions(1);
+
+            const cells = await exportCells(models.address, { address: 'id,userId,label' }, ['id', 'userId']);
+
+            expect(cells).toStrictEqual(expectedKeys);
+          }));
+
+          it('empties the foreign key of a record whose related record is hidden with the relation requested', () => withRelatedScopes(async ({ models }) => {
+            expect.assertions(1);
+            const fields = { address: 'id,userId,label,user', user: 'firstName' };
+
+            const cells = await exportCells(models.address, fields, ['id', 'userId']);
+
+            expect(cells).toStrictEqual(expectedKeys);
+          }));
+
+          it('exports the foreign key as stored when the related scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
+            expect.assertions(1);
+
+            const cells = await exportCells(models.address, { address: 'id,userId,label' }, ['id', 'userId']);
+
+            expect(cells.slice(-2)).toStrictEqual([['210', '200'], ['211', '201']]);
+          }, { user: userScope }, []));
+
+          it('keeps a foreign key that is part of the primary key', () => withRelatedScopes(async ({ models }) => {
+            expect.assertions(1);
+            const [shown, other] = await models.customer.bulkCreate([{ name: 'shown' }, { name: 'other' }]);
+            await models.picture.bulkCreate([
+              { customerId: shown.id, name: 'a' }, { customerId: other.id, name: 'b' },
+            ]);
+
+            const cells = await exportCells(models.picture, { picture: 'customerId,customerIdKey,label' }, ['name', 'customerIdKey']);
+
+            expect(cells.map(([, key]) => key).sort())
+              .toStrictEqual([String(shown.id), String(other.id)].sort());
+          }, { customer: { field: 'name', operator: 'equal', value: 'shown' } }, ['customer']));
+        });
 
         it('reads the foreign key as stored when the related scope does not apply to related records', () => withRelatedScopes(async ({ models, options }) => {
           expect.assertions(2);
