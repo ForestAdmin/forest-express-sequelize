@@ -337,7 +337,9 @@ class QueryOptions {
    * @param {string} field a field name of this collection
    */
   _scopedForeignKey(field) {
-    if (this._model.primaryKeyAttributes.includes(field)) return undefined;
+    if (_.isEmpty(this._relatedScopes) || this._model.primaryKeyAttributes.includes(field)) {
+      return undefined;
+    }
     return _.values(this._model.associations).find((association) => (
       association.associationType === 'BelongsTo'
         && this._relatedScopes[association.as]
