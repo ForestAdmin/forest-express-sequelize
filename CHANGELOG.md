@@ -1,3 +1,10 @@
+## [9.7.3](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.2...v9.7.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **scopes:** read hidden related records as empty in filters, sorts, searches and charts ([#1159](https://github.com/ForestAdmin/forest-express-sequelize/issues/1159)) ([e642014](https://github.com/ForestAdmin/forest-express-sequelize/commit/e642014e8ace7b80f93533c58e88c8902ea7ad8a))
+
 ## [9.7.2](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.1...v9.7.2) (2026-12-03)
 
 
