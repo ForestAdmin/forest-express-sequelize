@@ -144,6 +144,7 @@ describe('services > belongs-to-updater', () => {
         as: 'avatar', foreignKey: 'ownerId', constraints: false, scope: { ownerType: 'person' },
       });
       Person.belongsTo(Team, { as: 'team' });
+      Passport.belongsTo(Person, { as: 'owner', foreignKey: 'personCode', targetKey: 'code' });
 
       Interface.Schemas.schemas = {
         passports: {
@@ -153,6 +154,18 @@ describe('services > belongs-to-updater', () => {
           fields: [
             { field: 'id', type: 'Number', columnName: 'id' },
             { field: 'country', type: 'String', columnName: 'country' },
+            {
+              field: 'owner', type: 'String', reference: 'persons.code', relationship: 'BelongsTo',
+            },
+          ],
+        },
+        persons: {
+          name: 'persons',
+          idField: 'id',
+          primaryKeys: ['id'],
+          fields: [
+            { field: 'id', type: 'Number', columnName: 'id' },
+            { field: 'code', type: 'String', columnName: 'code' },
           ],
         },
         pictures: {
@@ -193,6 +206,8 @@ describe('services > belongs-to-updater', () => {
         scopeContext,
       ).perform();
 
+    const queried = (where) => ({ where, include: undefined });
+
     const savedValues = (save, field) => save.mock.instances
       .map((instance) => [instance.id, instance[field]]);
 
@@ -210,12 +225,10 @@ describe('services > belongs-to-updater', () => {
 
       await perform(Person, 'passport', '11');
 
-      expect(Passport.findAll.mock.calls[0][0].where).toStrictEqual({
-        personCode: 'p-1',
-        id: { [Sequelize.Op.ne]: '11' },
-        ...inFrance,
-      });
-      expect(Passport.findAll.mock.calls[1][0].where).toStrictEqual({ id: '11', ...inFrance });
+      expect(Passport.findAll.mock.calls).toStrictEqual([
+        [queried({ [Sequelize.Op.and]: [{ personCode: 'p-1' }, { id: { [Sequelize.Op.ne]: '11' } }], ...inFrance })],
+        [queried({ id: '11', ...inFrance })],
+      ]);
       expect(scopeManager.getScopeForUser).toHaveBeenCalledWith(user, 'passports', true);
       expect(savedValues(save, 'personCode')).toStrictEqual([[10, null], [11, 'p-1']]);
     });
@@ -265,8 +278,7 @@ describe('services > belongs-to-updater', () => {
       await perform(Person, 'passport', null);
 
       expect(Passport.findAll).toHaveBeenCalledTimes(1);
-      expect(Passport.findAll.mock.calls[0][0].where)
-        .toStrictEqual({ personCode: 'p-1', ...inFrance });
+      expect(Passport.findAll.mock.calls[0]).toStrictEqual([queried({ personCode: 'p-1', ...inFrance })]);
       expect(savedValues(save, 'personCode')).toStrictEqual([[10, null]]);
     });
 
@@ -299,9 +311,22 @@ describe('services > belongs-to-updater', () => {
 
       await perform(Person, 'passport', '11');
 
-      expect(Passport.findAll.mock.calls[0][0].where)
-        .toStrictEqual({ personCode: 'p-1', id: { [Sequelize.Op.ne]: '11' } });
-      expect(Passport.findAll.mock.calls[1][0].where).toStrictEqual({ id: '11' });
+      expect(Passport.findAll.mock.calls).toStrictEqual([
+        [queried({ [Sequelize.Op.and]: [{ personCode: 'p-1' }, { id: { [Sequelize.Op.ne]: '11' } }] })],
+        [queried({ id: '11' })],
+      ]);
+    });
+
+    it('joins the relation a scope on a related field filters on', async () => {
+      expect.hasAssertions();
+      const { Person, Passport } = setup({
+        scope: { field: 'owner:code', operator: 'equal', value: 'p-1' },
+      });
+
+      await perform(Person, 'passport', '11');
+
+      expect(Passport.findAll.mock.calls.map(([{ include }]) => include.map(({ as }) => as)))
+        .toStrictEqual([['owner'], ['owner']]);
     });
 
     it('keeps the association scope on the records it unlinks and links', async () => {
@@ -313,9 +338,9 @@ describe('services > belongs-to-updater', () => {
 
       await perform(Person, 'avatar', '21');
 
-      expect(Picture.findAll.mock.calls[0][0].where).toStrictEqual({
-        ownerId: 1, ownerType: 'person', id: { [Sequelize.Op.ne]: '21' },
-      });
+      expect(Picture.findAll.mock.calls[0]).toStrictEqual([queried({
+        [Sequelize.Op.and]: [{ ownerId: 1, ownerType: 'person' }, { id: { [Sequelize.Op.ne]: '21' } }],
+      })]);
       expect(save.mock.instances.map((picture) => [picture.id, picture.ownerId, picture.ownerType]))
         .toStrictEqual([[20, null, 'person'], [21, 1, 'person']]);
       expect(save.mock.calls[1]).toStrictEqual([]);

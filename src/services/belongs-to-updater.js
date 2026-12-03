@@ -61,10 +61,10 @@ class BelongsToUpdater {
       include,
     });
 
-    const linked = await inScope({
-      [foreignKey]: parentValue,
-      ...associationScope,
-      ...(newId === null ? {} : { [primaryKey]: { [operators.NE]: newId } }),
+    // The link and the exclusion stay apart, so a key that is both foreign and primary keeps both.
+    const linkWhere = { [foreignKey]: parentValue, ...associationScope };
+    const linked = await inScope(newId === null ? linkWhere : {
+      [operators.AND]: [linkWhere, { [primaryKey]: { [operators.NE]: newId } }],
     });
     const [newRecord] = newId === null ? [] : await inScope({ [primaryKey]: newId });
 
