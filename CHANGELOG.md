@@ -1,3 +1,10 @@
+# [9.8.0](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.3...v9.8.0) (2026-12-04)
+
+
+### Features
+
+* **belongs-to-updater:** replace a has-one link within the user's scope as the v2 agent does ([#1162](https://github.com/ForestAdmin/forest-express-sequelize/issues/1162)) ([11d2a5c](https://github.com/ForestAdmin/forest-express-sequelize/commit/11d2a5c584357c633b496ac3cc565f663536795b))
+
 ## [9.7.3](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.2...v9.7.3) (2026-12-03)
 
 
