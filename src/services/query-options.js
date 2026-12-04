@@ -289,6 +289,17 @@ class QueryOptions {
     if (!await scopeManager.scopeAppliesToRelatedRecords?.(user, model.name)) return null;
     if (!model.primaryKeyAttributes.length) return null;
 
+    return QueryOptions.getScope(model, user, timezone);
+  }
+
+  /**
+   * The user's scope on a collection as Sequelize options, applied as a single record read does.
+   * @param {sequelize.model} model the collection
+   * @param {*} user the user the scope is resolved for
+   * @param {string} timezone timezone of the user (required if the scope filters on dates)
+   * @returns {Promise<{where, include}>}
+   */
+  static async getScope(model, user, timezone) {
     const scopeOptions = new QueryOptions(model);
     await scopeOptions.filterByConditionTree(
       await scopeManager.getScopeForUser(user, model.name, true),
