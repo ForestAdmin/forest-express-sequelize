@@ -5,6 +5,14 @@ import QueryUtils from '../utils/query';
 import QueryOptions from './query-options';
 
 const TO_ONE = ['BelongsTo', 'HasOne'];
+// Names the paths emptied on a record, so forest-express leaves them out when the record is
+// written back whole. A registered symbol: no forest-express version needs to export it.
+const REDACTED_RELATED_PATHS = Symbol.for('forestadmin.redactedRelatedPaths');
+
+function markRedacted(record, path) {
+  const paths = record[REDACTED_RELATED_PATHS] ?? [];
+  if (!paths.includes(path)) record[REDACTED_RELATED_PATHS] = [...paths, path];
+}
 
 /**
  * Empties a to-one related record that its own collection's scope hides, when the server flags
@@ -57,6 +65,7 @@ async function redactRelatedRecords(model, records, user, timezone) {
       .forEach((record) => {
         record[as] = null;
         if (record.dataValues) record.dataValues[as] = null;
+        markRedacted(record, as);
       });
   }));
 
@@ -110,6 +119,7 @@ async function redactForeignKeys(model, records, fields, user, timezone) {
       .forEach((record) => {
         record[foreignKey] = null;
         if (record.dataValues) record.dataValues[foreignKey] = null;
+        markRedacted(record, foreignKey);
       });
   }));
 }

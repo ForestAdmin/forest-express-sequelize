@@ -1,11 +1,14 @@
 import Sequelize from 'sequelize';
 import Interface, { scopeManager } from 'forest-express';
 import HasManyGetter from '../../src/services/has-many-getter';
-import redactRelatedRecords from '../../src/services/related-record-scopes';
+import redactRelatedRecords, { redactForeignKeys } from '../../src/services/related-record-scopes';
 import ResourceGetter from '../../src/services/resource-getter';
 import ResourceUpdater from '../../src/services/resource-updater';
 import ResourcesExporter from '../../src/services/resources-exporter';
 import ResourcesGetter from '../../src/services/resources-getter';
+
+// The paths forest-express leaves out when a record read is written back whole.
+const REDACTED_RELATED_PATHS = Symbol.for('forestadmin.redactedRelatedPaths');
 
 describe('services > related record scopes', () => {
   // Sequelize is created here without connection to a database
@@ -102,6 +105,40 @@ describe('services > related record scopes', () => {
       const record = await new ResourceGetter(Card, { recordId: 2, timezone }, user).perform();
 
       expect(relatedIds([record])).toStrictEqual([[2, null, 21]]);
+      jest.restoreAllMocks();
+    });
+
+    it('names the related record it empties, for a write back whole to leave it out', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      jest.spyOn(Card, 'findOne').mockResolvedValue(buildCards()[1]);
+
+      const record = await new ResourceGetter(Card, { recordId: 2, timezone }, user).perform();
+
+      expect(record[REDACTED_RELATED_PATHS]).toStrictEqual(['account']);
+      jest.restoreAllMocks();
+    });
+
+    it('names no path on a record whose related records are inside the scope', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      jest.spyOn(Card, 'findOne').mockResolvedValue(buildCards()[0]);
+
+      const record = await new ResourceGetter(Card, { recordId: 1, timezone }, user).perform();
+
+      expect(record[REDACTED_RELATED_PATHS]).toBeUndefined();
+      jest.restoreAllMocks();
+    });
+
+    it('names the foreign key it empties, for a write back whole to leave it out', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const cards = [Card.build({ id: 1, accountId: 10 }), Card.build({ id: 2, accountId: 11 })];
+
+      await redactForeignKeys(Card, cards, 'id,accountId', user, timezone);
+
+      expect(cards.map((card) => [card.accountId, card[REDACTED_RELATED_PATHS]]))
+        .toStrictEqual([[10, undefined], [null, ['accountId']]]);
       jest.restoreAllMocks();
     });
 
