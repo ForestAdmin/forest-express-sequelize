@@ -36,13 +36,23 @@ export function copyRecord(record) {
   return copy;
 }
 
+// Whether reading a copy gives the value written: a getter may compute another one, or throw.
+function readsAs(copy, name, value) {
+  try {
+    return (copy[name] ?? null) === value;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Writes a value on a copy, running neither the setters nor the getters of its model. Set as the
- * copy's own, it also stands before a getter of the record's class.
+ * Writes a value on a copy without running the setters of its model. The accessors of the model
+ * stay in place, so that a copy can still be set and saved, unless they read another value: the
+ * one written is then set as the copy's own.
  */
 export function writeOnCopy(copy, name, value) {
   if (copy.dataValues && Object.hasOwnProperty.call(copy.dataValues, name)) {
     setOwn(copy.dataValues, name, value);
   }
-  setOwn(copy, name, value);
+  if (!readsAs(copy, name, value)) setOwn(copy, name, value);
 }

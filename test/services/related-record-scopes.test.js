@@ -262,6 +262,15 @@ describe('services > related record scopes', () => {
     jest.restoreAllMocks();
   });
 
+  it('keeps a record the second read does not find', async () => {
+    expect.hasAssertions();
+    const card = Card.build({ id: 1 });
+    jest.spyOn(sequelize, 'query').mockResolvedValue([]);
+
+    expect(await readAsStored(Card, [card], {})).toStrictEqual([card]);
+    jest.restoreAllMocks();
+  });
+
   it('reads every record again whatever limit the segment sets', async () => {
     expect.hasAssertions();
     const Visit = sequelize.define('visits', { place: Sequelize.STRING }, {
@@ -512,6 +521,21 @@ describe('services > related record scopes', () => {
       const [served] = await redactCopies(Card, [card], user, options);
 
       expect([served.account, card.account]).toStrictEqual([null, account]);
+      jest.restoreAllMocks();
+    });
+
+    it('serves a copy whose emptied key can be set and saved', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const hiddenCard = Card.build({ id: 2, accountId: 11 });
+
+      const [served] = await redactCopies(Card, [hiddenCard], user, options);
+      expect(served.accountId).toBeNull();
+      served.accountId = 12;
+
+      expect([served.accountId, served.getDataValue('accountId')]).toStrictEqual([12, 12]);
+      expect(served.changed()).toContain('accountId');
+      expect(hiddenCard.accountId).toBe(11);
       jest.restoreAllMocks();
     });
 
