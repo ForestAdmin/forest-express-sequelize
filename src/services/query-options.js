@@ -78,11 +78,9 @@ function holdsField(model, name) {
     || _.some(Schemas.schemas[model.name]?.fields, { field: name });
 }
 
-/** Whether `name` is a JSON attribute of model, or its column: a filter may name a path in it. */
+/** Whether `name` is a JSON attribute of model: a filter may name a path in it. */
 function holdsJson(model, name) {
-  return _.some(model.rawAttributes, ({ type, field }, attribute) => (
-    [attribute, field].includes(name) && ['JSON', 'JSONB'].includes(type?.key)
-  ));
+  return ['JSON', 'JSONB'].includes(_.get(model.rawAttributes, [name, 'type', 'key']));
 }
 
 /**
@@ -343,12 +341,15 @@ class QueryOptions {
     if (!this._relatedScopesContext || typeof field !== 'string') return;
 
     const [first, name] = field.split(separator);
-    const held = name === undefined
-      ? holdsField(this._model, first) || holdsJson(this._model, first.split('.')[0])
-      : (_.has(this._model.associations, [first])
-          && holdsField(this._model.associations[first].target, name))
-        // A smart relationship: its own filter reads the condition.
-        || _.some(this._schema?.fields, { field: first, isVirtual: true });
+    let held;
+    if (name === undefined) {
+      held = holdsField(this._model, first) || holdsJson(this._model, first.split('.')[0]);
+    } else if (_.has(this._model.associations, [first])) {
+      held = holdsField(this._model.associations[first].target, name);
+    } else {
+      // A smart relationship: its own filter reads the condition.
+      held = _.some(this._schema?.fields, { field: first, isVirtual: true });
+    }
     if (!held) throw new ErrorHTTP422(`Field '${field}' not found on ${this._model.name}`);
   }
 
@@ -382,7 +383,7 @@ class QueryOptions {
       const { target, targetKey } = other.association;
       const { where, include } = await QueryOptions.getRelatedScope(target, user, timezone);
       const sql = SequelizeCompatibility.selectSql(
-        target, { where, include, attributes: [targetKey] },
+        target.unscoped(), { where, include, attributes: [targetKey] },
       );
       return { [association.targetKey]: { [IN]: target.sequelize.literal(`(${sql})`) } };
     }));

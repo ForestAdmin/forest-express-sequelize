@@ -4883,10 +4883,19 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
             .toStrictEqual([2]);
         }));
 
-        it('accepts a path in a column only when that column holds JSON', () => withRelatedScopes(async ({ models }) => {
-          expect.assertions(3);
+        it('reads a relation named like a smart field by the names its collection holds', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
           const invoice = await defineInvoices(models);
-          invoice.rawAttributes.meta = { type: new Sequelize.JSON(), field: 'meta' };
+          Interface.Schemas.schemas.invoice.fields.push({ field: 'address', isVirtual: true });
+
+          await expect(listBy(invoice, { field: 'address:USERID', operator: 'equal', value: 100 }))
+            .rejects.toMatchObject({ status: 422 });
+        }));
+
+        it('accepts a path in a column only when that column holds JSON', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(4);
+          const invoice = await defineInvoices(models);
+          invoice.rawAttributes.meta = { type: new Sequelize.JSON(), field: 'meta_column' };
           const queryOptions = new QueryOptions(invoice);
           await queryOptions.applyRelatedScopes(user, baseParams.timezone);
           const filterOn = (field) => queryOptions.filterByConditionTree(
@@ -4894,6 +4903,7 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           );
 
           expect(await filterOn('meta.city')).toBeUndefined();
+          await expect(filterOn('meta_column.city')).rejects.toMatchObject({ status: 422 });
           await expect(filterOn('address.city')).rejects.toMatchObject({ status: 422 });
           await expect(filterOn('name.city')).rejects.toMatchObject({ status: 422 });
         }));
@@ -4962,7 +4972,7 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         }));
 
         it('reads a key two relations share as empty unless the scopes of both show it', () => withRelatedScopes(async ({ models }) => {
-          expect.assertions(3);
+          expect.assertions(4);
           const { visit } = await defineTickets(models);
           const { team2 } = visit.sequelize.models;
           Interface.Schemas.schemas.team2 = {
@@ -4980,6 +4990,11 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
             .toStrictEqual([1, 2, 3]);
           await team2.update({ name: 'west' }, { where: { id: 100 } });
           expect(await listBy(visit, keyIs(key, 100))).toStrictEqual([1]);
+
+          models.user.addScope('defaultScope', { where: { primaryId: 101 } }, { override: true });
+          const keyed = await listBy(visit, keyIs(key, 100));
+          models.user.addScope('defaultScope', {}, { override: true });
+          expect(keyed).toStrictEqual([1]);
         }, {
           user: userScope, team2: { field: 'name', operator: 'equal', value: 'west' },
         }, ['user', 'team2']));
