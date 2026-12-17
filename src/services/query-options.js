@@ -78,6 +78,13 @@ function holdsField(model, name) {
     || _.some(Schemas.schemas[model.name]?.fields, { field: name });
 }
 
+/** Whether `name` is a JSON attribute of model, or its column: a filter may name a path in it. */
+function holdsJson(model, name) {
+  return _.some(model.rawAttributes, ({ type, field }, attribute) => (
+    [attribute, field].includes(name) && ['JSON', 'JSONB'].includes(type?.key)
+  ));
+}
+
 /**
  * Sequelize query options generator which is configured using forest admin concepts (filters,
  * search, segments, ...).
@@ -337,10 +344,11 @@ class QueryOptions {
 
     const [first, name] = field.split(separator);
     const held = name === undefined
-      // A path in a JSON column starts with the name of that column.
-      ? holdsField(this._model, first) || holdsField(this._model, first.split('.')[0])
-      : _.has(this._model.associations, [first])
-        && holdsField(this._model.associations[first].target, name);
+      ? holdsField(this._model, first) || holdsJson(this._model, first.split('.')[0])
+      : (_.has(this._model.associations, [first])
+          && holdsField(this._model.associations[first].target, name))
+        // A smart relationship: its own filter reads the condition.
+        || _.some(this._schema?.fields, { field: first, isVirtual: true });
     if (!held) throw new ErrorHTTP422(`Field '${field}' not found on ${this._model.name}`);
   }
 
@@ -364,8 +372,20 @@ class QueryOptions {
         association,
         condition: await this._relatedJoinCondition(association.target, `${as}->${association.as}`),
       })));
-    const { association, condition } = joins.find((join) => join.condition) ?? {};
+    const [{ association, condition } = {}, ...others] = joins.filter((join) => join.condition);
     if (!association) return null;
+
+    // The key is served only when each relation sharing it shows its record.
+    const { AND, IN } = Operators.getInstance({ Sequelize: this._Sequelize });
+    const { user, timezone } = this._relatedScopesContext;
+    const conditions = await Promise.all(others.map(async (other) => {
+      const { target, targetKey } = other.association;
+      const { where, include } = await QueryOptions.getRelatedScope(target, user, timezone);
+      const sql = SequelizeCompatibility.selectSql(
+        target, { where, include, attributes: [targetKey] },
+      );
+      return { [association.targetKey]: { [IN]: target.sequelize.literal(`(${sql})`) } };
+    }));
 
     this._nestedJoins[as] = {
       ...this._nestedJoins[as],
@@ -374,7 +394,9 @@ class QueryOptions {
         as: association.as,
         attributes: [],
         required: false,
-        [SequelizeCompatibility.JOIN_CONDITION]: condition,
+        [SequelizeCompatibility.JOIN_CONDITION]: conditions.length
+          ? { [AND]: [condition, ...conditions] }
+          : condition,
       },
     };
     return { relation: as, association };

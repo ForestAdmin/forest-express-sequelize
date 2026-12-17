@@ -9,6 +9,7 @@ const {
 const PieStatGetter = require('../src/services/pie-stat-getter');
 const LineStatGetter = require('../src/services/line-stat-getter');
 const ValueStatGetter = require('../src/services/value-stat-getter');
+const QueryOptions = require('../src/services/query-options');
 const ResourcesGetter = require('../src/services/resources-getter');
 const ResourcesExporter = require('../src/services/resources-exporter');
 const ResourceGetter = require('../src/services/resource-getter');
@@ -4867,6 +4868,36 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           await expect(sorted.perform()).rejects.toMatchObject({ status: 422 });
         }));
 
+        it('filters on a smart relationship through its own filter', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const invoice = await defineInvoices(models);
+          Interface.Schemas.schemas.invoice.fields.push({
+            field: 'smartAddress',
+            type: 'String',
+            reference: 'address.id',
+            isVirtual: true,
+            filter: ({ condition }) => ({ addressId: condition.value }),
+          });
+
+          expect(await listBy(invoice, { field: 'smartAddress:city', operator: 'equal', value: 211 }))
+            .toStrictEqual([2]);
+        }));
+
+        it('accepts a path in a column only when that column holds JSON', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(3);
+          const invoice = await defineInvoices(models);
+          invoice.rawAttributes.meta = { type: new Sequelize.JSON(), field: 'meta' };
+          const queryOptions = new QueryOptions(invoice);
+          await queryOptions.applyRelatedScopes(user, baseParams.timezone);
+          const filterOn = (field) => queryOptions.filterByConditionTree(
+            { field, operator: 'equal', value: 'Nice' }, baseParams.timezone,
+          );
+
+          expect(await filterOn('meta.city')).toBeUndefined();
+          await expect(filterOn('address.city')).rejects.toMatchObject({ status: 422 });
+          await expect(filterOn('name.city')).rejects.toMatchObject({ status: 422 });
+        }));
+
         it('reads a condition by its aggregator, as the filters parser does', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(2);
           const invoice = await defineInvoices(models);
@@ -4929,6 +4960,29 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           expect(await listBy(visit, keyIs('mainTicket:assigneeId', 201))).toStrictEqual([]);
           expect(await listBy(visit, keyIs('mainTicket:assigneeId', 100))).toStrictEqual([1]);
         }));
+
+        it('reads a key two relations share as empty unless the scopes of both show it', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(3);
+          const { visit } = await defineTickets(models);
+          const { team2 } = visit.sequelize.models;
+          Interface.Schemas.schemas.team2 = {
+            name: 'team2',
+            idField: 'id',
+            primaryKeys: ['id'],
+            isCompositePrimary: false,
+            fields: [{ field: 'id', type: 'Number' }, { field: 'name', type: 'String' }],
+          };
+          await team2.bulkCreate([{ id: 100, name: 'east' }, { id: 201, name: 'west' }]);
+          const key = 'mainTicket:assigneeId';
+
+          expect(await listBy(visit, keyIs(key, 201))).toStrictEqual([]);
+          expect(await listBy(visit, { field: key, operator: 'blank', value: null }))
+            .toStrictEqual([1, 2, 3]);
+          await team2.update({ name: 'west' }, { where: { id: 100 } });
+          expect(await listBy(visit, keyIs(key, 100))).toStrictEqual([1]);
+        }, {
+          user: userScope, team2: { field: 'name', operator: 'equal', value: 'west' },
+        }, ['user', 'team2']));
 
         it('reads two keys of one related record in the same request', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
