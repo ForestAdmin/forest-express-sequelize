@@ -4892,6 +4892,18 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
             .rejects.toMatchObject({ status: 422 });
         }));
 
+        it('reads names as before when no scope applying to related records can reach them', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+          const queryOptions = new QueryOptions(invoice);
+          await queryOptions.applyRelatedScopes(user, baseParams.timezone);
+
+          expect(await queryOptions.filterByConditionTree(
+            { field: 'address:CITY', operator: 'equal', value: 'Nice' }, baseParams.timezone,
+          )).toBeUndefined();
+          expect(await queryOptions.sort('NAME')).toBeUndefined();
+        }, { user: userScope }, []));
+
         it('accepts a path in a column only when that column holds JSON', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(4);
           const invoice = await defineInvoices(models);
@@ -5012,6 +5024,7 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           const { ticket } = await defineTickets(models);
           const team2 = await defineTeams(ticket);
           const listByKey = (operator, value) => listBy(ticket, { field: 'assigneeId', operator, value });
+          Interface.Schemas.schemas.ticket.fields.push({ field: 'assigneeId', type: 'Number' });
           const [served] = await new ResourcesGetter(ticket, null, {
             ...baseParams, fields: { ticket: 'id,assigneeId' }, page: { number: '1', size: '30' },
           }, user).perform();
