@@ -24,6 +24,7 @@ const LineStatGetter = require('./services/line-stat-getter');
 const LeaderboardStatGetter = require('./services/leaderboard-stat-getter');
 const QueryStatGetter = require('./services/query-stat-getter');
 const FiltersParser = require('./services/filters-parser');
+const { redactCopies } = require('./services/related-record-scopes');
 
 const RecordsDecorator = require('./utils/records-decorator');
 const makeParseFilter = require('./public/parse-filter');
@@ -121,6 +122,9 @@ exports.init = function init(opts) {
   exports.QueryStatGetter = QueryStatGetter;
 
   exports.RecordsDecorator = RecordsDecorator;
+
+  // Called by forest-express before it serializes records read as stored.
+  exports.redactRelatedRecords = redactCopies;
 
   exports.Stripe = {
     getCustomer: (customerModel, customerField, customerId) => {

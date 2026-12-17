@@ -1,7 +1,8 @@
-import { pick } from 'lodash';
+import { clone, pick } from 'lodash';
 import { logger } from 'forest-express';
 import Operators from '../utils/operators';
 import QueryUtils from '../utils/query';
+import SequelizeCompatibility from '../utils/sequelize-compatibility';
 import QueryOptions from './query-options';
 
 const TO_ONE = ['BelongsTo', 'HasOne'];
@@ -132,5 +133,96 @@ async function redactForeignKeys(model, records, fields, user, timezone) {
   ]);
 }
 
-export { redactForeignKeys };
+/**
+ * Reads again, as stored, the related records a scope left empty when the records were selected
+ * through it: filters, searches and sorts apply the scope, while code calling the getter itself
+ * works with the full record. A model without a primary key has no way to find its rows again, so
+ * its hidden related records stay empty.
+ * @param {object[]} includes the relations joined through a scope, see storedRelatedIncludes
+ */
+async function readRelatedAsStored(model, records, includes) {
+  const primaryKeys = Object.keys(model.primaryKeys);
+  const incomplete = records.filter((record) => includes.some(({ as }) => !record[as]));
+  if (!incomplete.length || !primaryKeys.length) return records;
+
+  const { OR } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
+  const [primaryKey] = primaryKeys;
+  const keyOf = (record) => JSON.stringify(primaryKeys.map((key) => record[key]));
+  const stored = await model.findAll(SequelizeCompatibility.postProcess(model, {
+    where: primaryKeys.length === 1
+      ? { [primaryKey]: incomplete.map((record) => record[primaryKey]) }
+      : { [OR]: incomplete.map((record) => pick(record, primaryKeys)) },
+    attributes: primaryKeys,
+    include: includes,
+  }));
+  const storedByKey = new Map(stored.map((record) => [keyOf(record), record]));
+
+  incomplete.forEach((record) => includes.forEach(({ as }) => {
+    const related = storedByKey.get(keyOf(record))?.[as] ?? null;
+    record[as] = related;
+    record.dataValues[as] = related;
+  }));
+  return records;
+}
+
+const valuesOf = (record) => record.dataValues ?? record;
+
+/** A copy of a record and of its to-one related records, with the getters and methods of each. */
+function copyOf(model, record, withRelated = true) {
+  if (!record) return record;
+
+  const copy = Object.create(
+    Object.getPrototypeOf(record), Object.getOwnPropertyDescriptors(record),
+  );
+  // What Sequelize keeps on an instance: its values, and those it was loaded with.
+  ['dataValues', '_previousDataValues', '_changed']
+    .filter((name) => record[name])
+    .forEach((name) => { copy[name] = clone(record[name]); });
+
+  if (withRelated) {
+    Object.values(model.associations)
+      .filter(({ as, associationType }) => TO_ONE.includes(associationType) && record[as])
+      .forEach(({ as, target }) => {
+        copy[as] = copyOf(target, record[as], false);
+        if (copy.dataValues) copy.dataValues[as] = copy[as];
+      });
+  }
+  return copy;
+}
+
+/**
+ * Whether nothing was emptied on a copy. Only its related records are other objects. Read from the
+ * copy, which also holds a related record set on the instance alone.
+ */
+function isUnchanged(record, copy) {
+  return Object.entries(valuesOf(copy)).every(([name, copied]) => {
+    const value = valuesOf(record)[name];
+    return Object.is(copied, value) || (Boolean(copied && value) && isUnchanged(value, copied));
+  });
+}
+
+/**
+ * The records to serve for records read as stored: a copy where the scope of a related collection
+ * hides something, the record given otherwise. The records given are never modified. Every foreign
+ * key is checked, since a serializer may write one the request does not name.
+ */
+async function redactCopies(model, records, user, { timezone } = {}) {
+  const copies = records.map((record) => copyOf(model, record));
+  const related = Object.values(model.associations)
+    .filter(({ associationType }) => TO_ONE.includes(associationType));
+  const everyField = [model, ...related.map(({ target }) => target)]
+    .flatMap(({ rawAttributes }) => Object.keys(rawAttributes)).join(',');
+  const fields = Object.fromEntries(
+    [model.name, ...related.map(({ as }) => as)].map((name) => [name, everyField]),
+  );
+
+  await redactForeignKeys(model, copies, fields, user, timezone);
+  await redactRelatedRecords(model, copies, user, timezone);
+
+  return records.map((record, index) => (
+    !record || isUnchanged(record, copies[index]) ? record : copies[index]
+  ));
+}
+
+export { readRelatedAsStored, redactCopies, redactForeignKeys };
 export default redactRelatedRecords;
