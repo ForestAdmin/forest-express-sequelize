@@ -3,9 +3,7 @@ import { logger, Schemas } from 'forest-express';
 import Operators from '../utils/operators';
 import QueryUtils from '../utils/query';
 import SequelizeCompatibility from '../utils/sequelize-compatibility';
-import {
-  copyRecord, emptyOnCopy, valuesOf, writeOnCopy,
-} from '../utils/sequelize-record-copy';
+import { copyRecord, valuesOf, writeOnCopy } from '../utils/sequelize-record-copy';
 import QueryOptions from './query-options';
 
 const TO_ONE = ['BelongsTo', 'HasOne'];
@@ -169,7 +167,8 @@ async function readAsStored(model, records, options) {
   if (!records.length || !keys.names.length) return records;
 
   const stored = await model.findAll(SequelizeCompatibility.postProcess(model, {
-    ...options, where: keys.whereOf(records),
+    // The rows are already selected: a limit the segment sets would leave some of them out.
+    ...options, where: keys.whereOf(records), limit: null, offset: null,
   }));
   const storedByKey = new Map(stored.map((record) => [keys.keyOf(record), record]));
   return records.map((record) => storedByKey.get(keys.keyOf(record)) ?? record);
@@ -211,13 +210,16 @@ function copyWithoutHidden(model, record, hidden, copies = new Map()) {
   const copy = copyRecord(record);
   copies.set(record, copy);
 
-  // A smart field value an earlier serialization wrote may come from a record hidden here.
+  // A smart field value an earlier serialization wrote may come from a record hidden here. One
+  // custom code set itself is dropped with it, as nothing tells them apart.
   (Schemas.schemas[model.name]?.fields ?? [])
-    .filter(({ field, isVirtual, get }) => (
-      isVirtual && get && Object.hasOwnProperty.call(copy, field)))
+    .filter(({
+      field, isVirtual, get, value,
+    }) => (
+      isVirtual && (get || value) && Object.hasOwnProperty.call(copy, field)))
     .forEach(({ field }) => { delete copy[field]; });
 
-  (hidden.get(record) ?? []).forEach((name) => emptyOnCopy(copy, name));
+  (hidden.get(record) ?? []).forEach((name) => writeOnCopy(copy, name, null));
   relatedRecordsOf(model, record, hidden).forEach(([as, related, target]) => {
     writeOnCopy(copy, as, copyWithoutHidden(target, related, hidden, copies));
   });
