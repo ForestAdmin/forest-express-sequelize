@@ -70,7 +70,7 @@ async function redactRelatedRecords(model, records, user, timezone) {
  * checked with one query under its scope, restricted to the keys of the loaded records.
  * @param {string} [fields] the comma-separated fields requested on model
  */
-async function redactForeignKeys(model, records, fields, user, timezone) {
+async function redactKeysOf(model, records, fields, user, timezone) {
   const requested = fields?.split(',') ?? [];
   const keyColumns = model.primaryKeyAttributes.map((key) => model.rawAttributes[key].field);
   const associations = Object.values(model.associations).filter((association) => (
@@ -112,6 +112,24 @@ async function redactForeignKeys(model, records, fields, user, timezone) {
         if (record.dataValues) record.dataValues[foreignKey] = null;
       });
   }));
+}
+
+/**
+ * Empties the foreign keys a request names in its fields, on the records of model and on their
+ * to-one related records: see redactKeysOf.
+ * @param {Record<string, string>} [fields] the comma-separated fields requested, by collection
+ * for model and by relation for the related records
+ */
+async function redactForeignKeys(model, records, fields, user, timezone) {
+  const associations = Object.values(model.associations)
+    .filter(({ as, associationType }) => TO_ONE.includes(associationType) && fields?.[as]);
+
+  await Promise.all([
+    redactKeysOf(model, records, fields?.[model.name], user, timezone),
+    ...associations.map(({ as, target }) => redactKeysOf(
+      target, records.map((record) => record?.[as]).filter(Boolean), fields[as], user, timezone,
+    )),
+  ]);
 }
 
 export { redactForeignKeys };
