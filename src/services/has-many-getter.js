@@ -52,7 +52,10 @@ class HasManyGetter extends ResourcesGetter {
 
       // Order with the relation (https://github.com/sequelize/sequelize/issues/4553)
       if (options.order) {
-        parentOptions.order = options.order.map((fields) => [associationName, ...fields]);
+        parentOptions.order = options.order.map((fields) => (
+          // An expression names its own aliases.
+          typeof fields[0] === 'string' ? [associationName, ...fields] : fields
+        ));
       }
     }
 

@@ -4961,6 +4961,24 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         }
         const keyIs = (field, value) => ({ field, operator: 'equal', value });
 
+        // Both collections a ticket's assignee key names have a scope: users show 100, teams 201.
+        const bothScopes = [
+          { user: userScope, team2: { field: 'name', operator: 'equal', value: 'west' } },
+          ['user', 'team2'],
+        ];
+        async function defineTeams({ sequelize }) {
+          const { team2 } = sequelize.models;
+          Interface.Schemas.schemas.team2 = {
+            name: 'team2',
+            idField: 'id',
+            primaryKeys: ['id'],
+            isCompositePrimary: false,
+            fields: [{ field: 'id', type: 'Number' }, { field: 'name', type: 'String' }],
+          };
+          await team2.bulkCreate([{ id: 100, name: 'east' }, { id: 201, name: 'west' }]);
+          return team2;
+        }
+
         it('reads a key two relations share through the one whose scope applies', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(4);
           const { ticket, visit } = await defineTickets(models);
@@ -4974,15 +4992,7 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         it('reads a key two relations share as empty unless the scopes of both show it', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(4);
           const { visit } = await defineTickets(models);
-          const { team2 } = visit.sequelize.models;
-          Interface.Schemas.schemas.team2 = {
-            name: 'team2',
-            idField: 'id',
-            primaryKeys: ['id'],
-            isCompositePrimary: false,
-            fields: [{ field: 'id', type: 'Number' }, { field: 'name', type: 'String' }],
-          };
-          await team2.bulkCreate([{ id: 100, name: 'east' }, { id: 201, name: 'west' }]);
+          const team2 = await defineTeams(visit);
           const key = 'mainTicket:assigneeId';
 
           expect(await listBy(visit, keyIs(key, 201))).toStrictEqual([]);
@@ -4995,9 +5005,90 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           const keyed = await listBy(visit, keyIs(key, 100));
           models.user.addScope('defaultScope', {}, { override: true });
           expect(keyed).toStrictEqual([1]);
-        }, {
-          user: userScope, team2: { field: 'name', operator: 'equal', value: 'west' },
-        }, ['user', 'team2']));
+        }, ...bothScopes));
+
+        it('filters on a key two relations of the collection share as both serve it', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(14);
+          const { ticket } = await defineTickets(models);
+          const team2 = await defineTeams(ticket);
+          const listByKey = (operator, value) => listBy(ticket, { field: 'assigneeId', operator, value });
+          const [served] = await new ResourcesGetter(ticket, null, {
+            ...baseParams, fields: { ticket: 'id,assigneeId' }, page: { number: '1', size: '30' },
+          }, user).perform();
+          expect(served.map(({ assigneeId }) => assigneeId)).toStrictEqual([null, null]);
+
+          expect(await listByKey('equal', 201)).toStrictEqual([]);
+          expect(await listByKey('equal', 100)).toStrictEqual([]);
+          expect(await listByKey('blank', null)).toStrictEqual([1, 2]);
+          expect(await listByKey('equal', null)).toStrictEqual([1, 2]);
+          expect(await listByKey('present', null)).toStrictEqual([]);
+
+          await team2.update({ name: 'west' }, { where: { id: 100 } });
+          expect(await listByKey('equal', 100)).toStrictEqual([1]);
+          expect(await listByKey('in', '100,201')).toStrictEqual([1]);
+          expect(await listByKey('not_equal', 5)).toStrictEqual([1]);
+          expect(await listByKey('not', 5)).toStrictEqual([1]);
+          expect(await listByKey('less_than', 500)).toStrictEqual([1]);
+          expect(await listByKey('present', null)).toStrictEqual([1]);
+          expect(await listByKey('blank', null)).toStrictEqual([2]);
+          // Each relation still serves its own record.
+          expect(await listBy(ticket, keyIs('assignedTeam:name', 'west'))).toStrictEqual([1, 2]);
+        }, ...bothScopes));
+
+        it('sorts on a key two relations of the collection share as both serve it', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(8);
+          const { ticket } = await defineTickets(models);
+          const team2 = await defineTeams(ticket);
+          await team2.update({ name: 'west' }, { where: { id: 100 } });
+          await team2.create({ id: 50, name: 'west' });
+          await ticket.create({ id: 3, assigneeId: 50 });
+          await ticket.update({ reviewerId: 100 }, { where: {} });
+          models.user.hasMany(ticket, { as: 'reviews', foreignKey: 'reviewerId', constraints: false });
+          const sortedBy = async (sort) => {
+            const params = { ...baseParams, page: { number: '1', size: '30' }, sort };
+            const [listed] = await new ResourcesGetter(ticket, null, params, user).perform();
+            const [related] = await new HasManyGetter(models.user, ticket, null, {
+              ...params, recordId: '100', associationName: 'reviews',
+            }, user).perform();
+            return [ids(listed), ids(related)];
+          };
+
+          const lists = [...await sortedBy('assigneeId,id'), ...await sortedBy('-assigneeId,id')];
+          lists.forEach((list) => {
+            // Only the first ticket has a key to read: the others stay together, by id.
+            expect(list.filter((id) => id !== 1)).toStrictEqual([2, 3]);
+            expect([0, 2]).toContain(list.indexOf(1));
+          });
+        }, ...bothScopes));
+
+        it('aggregates a key two relations of the collection share as both serve it', () => withRelatedScopes(async ({ models, options }) => {
+          expect.assertions(5);
+          const { ticket } = await defineTickets(models);
+          const team2 = await defineTeams(ticket);
+          Interface.Schemas.schemas.ticket.fields.push({ field: 'createdAt', type: 'Date' });
+          await ticket.update({ name: 'open' }, { where: {} });
+          const statOf = (Getter, aggregator, params) => new Getter(ticket, {
+            ...baseParams,
+            sourceCollectionName: 'ticket',
+            aggregator,
+            aggregateFieldName: 'assigneeId',
+            filter: null,
+            ...params,
+          }, options, user).perform();
+          const valueOf = async (aggregator) => Number(
+            (await statOf(ValueStatGetter, aggregator)).value.countCurrent,
+          );
+
+          expect(await valueOf('Count')).toBe(0);
+          await team2.update({ name: 'west' }, { where: { id: 100 } });
+          expect(await valueOf('Count')).toBe(1);
+          expect(await valueOf('Max')).toBe(100);
+
+          const pie = await statOf(PieStatGetter, 'Max', { groupByFieldName: 'name' });
+          expect(pie.value.map(({ key, value }) => [key, Number(value)])).toStrictEqual([['open', 100]]);
+          const line = await statOf(LineStatGetter, 'Max', { groupByFieldName: 'createdAt', timeRange: 'Day' });
+          expect(line.value.map(({ values }) => Number(values.value))).toStrictEqual([100]);
+        }, ...bothScopes));
 
         it('reads two keys of one related record in the same request', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);

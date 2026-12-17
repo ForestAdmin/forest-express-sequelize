@@ -71,6 +71,24 @@ function belongsToOfKey(model, field) {
   ));
 }
 
+/**
+ * A condition on a foreign key, read through every field given: the related keys of the relations
+ * holding it. It is served only when each of them shows its record, else it reads as empty.
+ */
+function conditionOnSharedKey(condition, [field, ...others]) {
+  const read = { ...condition, field };
+  if (!others.length) return read;
+
+  const { operator, value } = condition;
+  const matchesEmpty = operator === 'blank' || (operator === 'equal' && _.isNil(value));
+  return {
+    aggregator: matchesEmpty ? 'or' : 'and',
+    conditions: [read, ...others.map((other) => (
+      { field: other, operator: matchesEmpty ? 'blank' : 'present', value: null }
+    ))],
+  };
+}
+
 /** Whether `name` is an attribute of model, its column or a field of its schema, as written. */
 function holdsField(model, name) {
   return _.has(model.rawAttributes, [name])
@@ -264,8 +282,9 @@ class QueryOptions {
           : node;
       }
       this._checkField(node?.field, ':');
-      const association = this._scopedForeignKey(node?.field);
-      if (association) return { ...node, field: `${association.as}:${association.targetKey}` };
+      const keys = this._scopedForeignKeys(node?.field)
+        .map(({ as, targetKey }) => `${as}:${targetKey}`);
+      if (keys.length) return conditionOnSharedKey(node, keys);
       const nested = await this._joinNestedForeignKey(node?.field, ':');
       if (nested) {
         const { relation, association: { as, targetKeyField } } = nested;
@@ -472,21 +491,41 @@ class QueryOptions {
   }
 
   /**
-   * The BelongsTo association joined through its scope whose foreign key is `field`, if any.
+   * The BelongsTo associations joined through their scope whose foreign key is `field`.
    * @param {string} field a field name of this collection
    */
-  _scopedForeignKey(field) {
-    if (_.isEmpty(this._relatedScopes)) return undefined;
-    return belongsToOfKey(this._model, field).find(({ as }) => this._relatedScopes[as]);
+  _scopedForeignKeys(field) {
+    if (_.isEmpty(this._relatedScopes)) return [];
+    return belongsToOfKey(this._model, field).filter(({ as }) => this._relatedScopes[as]);
+  }
+
+  /**
+   * The foreign key that several relations share, empty unless each of them shows its record.
+   * @param {Array} associations the associations, joined through their scope
+   */
+  _sharedKey(associations) {
+    const [key, ...others] = associations.map(({ as, targetKeyField }) => {
+      const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
+      return [alias, targetKeyField]
+        .map((name) => SequelizeCompatibility.quoteIdentifier(this._model.sequelize, name)).join('.');
+    });
+    const shown = others.map((other) => `${other} IS NOT NULL`).join(' AND ');
+    return this._Sequelize.literal(`CASE WHEN ${shown} THEN ${key} END`);
   }
 
   /**
    * The column a chart aggregates for a field of this collection. The foreign key of a relation
-   * joined through its scope reads the related key, as the relation is served.
+   * joined through its scope reads the related key, as the relation is served. When several
+   * relations share the key, the rows one of them serves as empty are left out, as an aggregate
+   * ignores them: call it before reading sequelizeOptions.
    * @param {string} fieldName a field name of this collection
    */
   aggregateColumn(fieldName) {
-    const association = this._scopedForeignKey(fieldName);
+    const [association, ...others] = this._scopedForeignKeys(fieldName);
+    const { NE } = Operators.getInstance({ Sequelize: this._Sequelize });
+    others.forEach(({ as, targetKeyField }) => {
+      this._where.push({ [`$${as}.${targetKeyField}$`]: { [NE]: null } });
+    });
     return association
       ? `${association.as}.${association.targetKeyField}`
       : `${this._model.name}.${Orm.getColumnName(this._schema, fieldName)}`;
@@ -624,7 +663,13 @@ class QueryOptions {
         return;
       }
 
-      const association = this._scopedForeignKey(field);
+      const [association, ...others] = this._scopedForeignKeys(field);
+      if (others.length) {
+        this._order.push([this._sharedKey([association, ...others]), order]);
+        [association, ...others]
+          .forEach(({ as, targetKey }) => this._neededFields.add(`${as}.${targetKey}`));
+        return;
+      }
       const sortField = association ? `${association.as}.${association.targetKey}` : field;
 
       if (sortField.includes('.')) {

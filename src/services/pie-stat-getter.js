@@ -90,6 +90,7 @@ function PieStatGetter(model, params, options, user) {
     await queryOptions.filterByConditionTree(filter, timezone);
     await queryOptions.filterByScope(scopeFilters, timezone);
 
+    const aggregateField = getAggregateField(queryOptions);
     const sequelizeOptions = {
       ...queryOptions.sequelizeOptions,
       attributes: [
@@ -97,7 +98,7 @@ function PieStatGetter(model, params, options, user) {
         [
           options.Sequelize.fn(
             getAggregate(),
-            options.Sequelize.col(getAggregateField(queryOptions)),
+            options.Sequelize.col(aggregateField),
           ),
           ALIAS_AGGREGATE,
         ],
