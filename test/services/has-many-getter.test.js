@@ -19,7 +19,7 @@ describe('services > HasManyGetter', () => {
     const options = { tableAlias: 'users' };
     const UserModel = {
       name: 'users',
-      rawAttributes: [{ field: 'name', type: 'String' }],
+      rawAttributes: [{ field: 'id', type: 'Number' }, { field: 'name', type: 'String' }],
       sequelize: sequelizePostgres.connection,
       unscoped: () => UserModel,
       associations: { },

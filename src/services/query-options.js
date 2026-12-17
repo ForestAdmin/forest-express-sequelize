@@ -60,15 +60,22 @@ function primaryKeyCondition(model, { where, include }, alias) {
 }
 
 /**
- * The BelongsTo association of model whose foreign key is `field`, if any. A foreign key that is
- * also a primary key identifies the record itself, so it has none.
+ * The BelongsTo associations of model whose foreign key is `field`: several may share one key. A
+ * foreign key that is also a primary key identifies the record itself, so it has none.
  */
 function belongsToOfKey(model, field) {
-  if (model.primaryKeyAttributes.includes(field)) return undefined;
-  return _.values(model.associations).find((association) => (
+  if (model.primaryKeyAttributes.includes(field)) return [];
+  return _.values(model.associations).filter((association) => (
     association.associationType === 'BelongsTo'
       && [association.foreignKey, association.identifierField].includes(field)
   ));
+}
+
+/** Whether `name` is an attribute of model, its column or a field of its schema, as written. */
+function holdsField(model, name) {
+  return _.has(model.rawAttributes, [name])
+    || _.some(model.rawAttributes, { field: name })
+    || _.some(Schemas.schemas[model.name]?.fields, { field: name });
 }
 
 /**
@@ -245,9 +252,13 @@ class QueryOptions {
     // A foreign key of a relation joined through its scope is read as the relation is served.
     const servedColumns = {};
     const readKeys = async (node) => {
-      if (Array.isArray(node?.conditions)) {
-        return { ...node, conditions: await Promise.all(node.conditions.map(readKeys)) };
+      // Told apart as the parser does. It refuses a group with no list of conditions.
+      if (node?.aggregator) {
+        return Array.isArray(node.conditions)
+          ? { ...node, conditions: await Promise.all(node.conditions.map(readKeys)) }
+          : node;
       }
+      this._checkField(node?.field, ':');
       const association = this._scopedForeignKey(node?.field);
       if (association) return { ...node, field: `${association.as}:${association.targetKey}` };
       const nested = await this._joinNestedForeignKey(node?.field, ':');
@@ -316,6 +327,24 @@ class QueryOptions {
   }
 
   /**
+   * Refuse a field the models do not hold under that very name. A filter or a sort names a field
+   * as the schema does.
+   * @param {string} field a field name of this collection, such as 'book:authorId'
+   * @param {string} separator what separates the relation from its field
+   */
+  _checkField(field, separator) {
+    if (!this._relatedScopesContext || typeof field !== 'string') return;
+
+    const [first, name] = field.split(separator);
+    const held = name === undefined
+      // A path in a JSON column starts with the name of that column.
+      ? holdsField(this._model, first) || holdsField(this._model, first.split('.')[0])
+      : _.has(this._model.associations, [first])
+        && holdsField(this._model.associations[first].target, name);
+    if (!held) throw new ErrorHTTP422(`Field '${field}' not found on ${this._model.name}`);
+  }
+
+  /**
    * When `field` is a foreign key that a to-one related record holds, join the relation it belongs
    * to through its scope, so the key is read there as that relation is served. None when `field` is
    * no such key, or is read as stored.
@@ -329,11 +358,14 @@ class QueryOptions {
     const [as, key] = field.split(separator);
     const relation = this._model.associations[as];
     if (!key || !TO_ONE.includes(relation?.associationType)) return null;
-    const association = belongsToOfKey(relation.target, key);
-    if (!association) return null;
 
-    const condition = await this._relatedJoinCondition(association.target, `${as}->${association.as}`);
-    if (!condition) return null;
+    const joins = await Promise.all(belongsToOfKey(relation.target, key)
+      .map(async (association) => ({
+        association,
+        condition: await this._relatedJoinCondition(association.target, `${as}->${association.as}`),
+      })));
+    const { association, condition } = joins.find((join) => join.condition) ?? {};
+    if (!association) return null;
 
     this._nestedJoins[as] = {
       ...this._nestedJoins[as],
@@ -422,8 +454,7 @@ class QueryOptions {
    */
   _scopedForeignKey(field) {
     if (_.isEmpty(this._relatedScopes)) return undefined;
-    const association = belongsToOfKey(this._model, field);
-    return association && this._relatedScopes[association.as] ? association : undefined;
+    return belongsToOfKey(this._model, field).find(({ as }) => this._relatedScopes[as]);
   }
 
   /**
@@ -558,6 +589,7 @@ class QueryOptions {
       const [field, order] = sortChunk[0] === '-'
         ? [sortChunk.substring(1), 'DESC']
         : [sortChunk, 'ASC'];
+      this._checkField(field, '.');
       return { field, order, nested: await this._joinNestedForeignKey(field, '.') };
     }));
 

@@ -4655,6 +4655,15 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           ...invoiceParams, filters: JSON.stringify(userIdIs(operator, value)),
         });
         const sortedIds = (records) => ids(records).sort();
+        const invoicesOfUser = (models, invoice, params) => new HasManyGetter(
+          models.user, invoice, null, { ...params, recordId: '100', associationName: 'invoices' }, user,
+        );
+        const listBy = async (model, filters, params = {}) => {
+          const [records] = await new ResourcesGetter(model, null, {
+            ...baseParams, page: { number: '1', size: '30' }, ...params, filters: JSON.stringify(filters),
+          }, user).perform();
+          return sortedIds(records);
+        };
 
         it.each([
           ['equal', 201, []],
@@ -4695,24 +4704,28 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         }));
 
         it('filters the records listed from a record as the relation is served', () => withRelatedScopes(async ({ models }) => {
-          expect.assertions(5);
+          expect.assertions(3);
           const invoice = await defineInvoices(models);
-          const getter = (params) => new HasManyGetter(models.user, invoice, null, {
-            ...params, recordId: '100', associationName: 'invoices',
-          }, user);
 
-          const [hidden] = await getter(byUserId('equal', 201)).perform();
-          const [shown] = await getter(byUserId('present', null)).perform();
-          const count = await getter(byUserId('blank', null)).count();
-          const [sorted] = await getter({
+          const [hidden] = await invoicesOfUser(models, invoice, byUserId('equal', 201)).perform();
+          const [shown] = await invoicesOfUser(models, invoice, byUserId('present', null)).perform();
+          const count = await invoicesOfUser(models, invoice, byUserId('blank', null)).count();
+
+          expect(ids(hidden)).toStrictEqual([]);
+          expect(ids(shown)).toStrictEqual([1]);
+          expect(count).toBe(4);
+        }));
+
+        it('sorts and serves the key on the records listed from a record as the relation is served', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+
+          const [sorted] = await invoicesOfUser(models, invoice, {
             ...invoiceParams,
             fields: { invoice: 'id,address', address: 'userId' },
             sort: '-address.userId,-id',
           }).perform();
 
-          expect(ids(hidden)).toStrictEqual([]);
-          expect(ids(shown)).toStrictEqual([1]);
-          expect(count).toBe(4);
           // Those whose key is not served are tied, so the next sort orders them.
           expect(ids(sorted).filter((id) => id !== 1)).toStrictEqual([5, 4, 3, 2]);
           expect(sorted.filter(({ address }) => address?.userId).map(({ id }) => id))
@@ -4731,6 +4744,21 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           expect(records).toHaveLength(5);
           expect([0, 4]).toContain(ids(records).indexOf(1));
         }));
+
+        it('sorts the keys served in the order asked', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+          await invoice.destroy({ where: { id: [4, 5] } });
+          const sortedBy = async (sort) => {
+            const [records] = await new ResourcesGetter(
+              invoice, null, { ...invoiceParams, sort }, user,
+            ).perform();
+            return ids(records).filter((id) => id !== 3);
+          };
+
+          expect(await sortedBy('address.userId')).toStrictEqual([1, 2]);
+          expect(await sortedBy('-address.userId')).toStrictEqual([2, 1]);
+        }, { user: { field: 'primaryId', operator: 'greater_than', value: 60 } }));
 
         it('filters a value chart as the relation is served', () => withRelatedScopes(async ({ models, options }) => {
           expect.assertions(2);
@@ -4823,6 +4851,217 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
 
           expect(ids(records)).toStrictEqual([2]);
         }, { user: userScope, invoice: userIdIs('equal', 201) }));
+
+        it.each([
+          ['address:CITY', 'address.CITY'],
+          ['NAME', 'NAME'],
+          ['address:unknown', 'address.unknown'],
+          ['unknown:name', 'unknown.name'],
+        ])('accepts only the names the models hold in a filter and a sort, not %s nor %s', (field, sort) => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+
+          await expect(listBy(invoice, { field, operator: 'equal', value: 'Nice' }, invoiceParams))
+            .rejects.toMatchObject({ status: 422 });
+          const sorted = new ResourcesGetter(invoice, null, { ...invoiceParams, sort }, user);
+          await expect(sorted.perform()).rejects.toMatchObject({ status: 422 });
+        }));
+
+        it('reads a condition by its aggregator, as the filters parser does', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+
+          expect(await listBy(invoice, { ...userIdIs('blank', null), conditions: [] }))
+            .toStrictEqual([2, 3, 4, 5]);
+          expect(await listBy(models.address, {
+            field: 'userId', operator: 'blank', value: null, conditions: [],
+          })).toStrictEqual([104, 210, 211, 212]);
+        }));
+
+        // A ticket names its assignee by one key, which a team outside any scope may share. Its
+        // visit holds the ticket through a has-one under an alias.
+        async function defineTickets(models) {
+          const { sequelize } = models.user;
+          const team = sequelize.define('team2', { name: { type: Sequelize.STRING } });
+          const visit = sequelize.define('visit', { name: { type: Sequelize.STRING } });
+          const ticket = sequelize.define('ticket', {
+            name: { type: Sequelize.STRING },
+            visitId: { type: Sequelize.INTEGER },
+            assigneeId: { type: Sequelize.INTEGER },
+            reviewerId: { type: Sequelize.INTEGER },
+          });
+          ticket.belongsTo(team, { as: 'assignedTeam', foreignKey: 'assigneeId', constraints: false });
+          ticket.belongsTo(models.user, { as: 'assignee', foreignKey: 'assigneeId', constraints: false });
+          ticket.belongsTo(models.user, { as: 'reviewer', foreignKey: 'reviewerId', constraints: false });
+          visit.hasOne(ticket, { as: 'mainTicket', foreignKey: 'visitId', constraints: false });
+          await team.sync({ force: true });
+          await visit.sync({ force: true });
+          await ticket.sync({ force: true });
+          const schemaOf = (name, fields) => ({
+            name, idField: 'id', primaryKeys: ['id'], isCompositePrimary: false, fields,
+          });
+          Interface.Schemas.schemas.ticket = schemaOf('ticket', [
+            { field: 'id', type: 'Number' }, { field: 'name', type: 'String' },
+          ]);
+          Interface.Schemas.schemas.visit = schemaOf('visit', [
+            { field: 'id', type: 'Number' }, { field: 'name', type: 'String' },
+            { field: 'mainTicket', type: 'Number', reference: 'ticket.id' },
+          ]);
+          await visit.bulkCreate([{ id: 1 }, { id: 2 }, { id: 3 }]);
+          await ticket.bulkCreate([
+            {
+              id: 1, visitId: 1, assigneeId: 100, reviewerId: 201,
+            },
+            {
+              id: 2, visitId: 2, assigneeId: 201, reviewerId: 100,
+            },
+          ]);
+          return { ticket, visit };
+        }
+        const keyIs = (field, value) => ({ field, operator: 'equal', value });
+
+        it('reads a key two relations share through the one whose scope applies', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(4);
+          const { ticket, visit } = await defineTickets(models);
+
+          expect(await listBy(ticket, keyIs('assigneeId', 201))).toStrictEqual([]);
+          expect(await listBy(ticket, keyIs('assigneeId', 100))).toStrictEqual([1]);
+          expect(await listBy(visit, keyIs('mainTicket:assigneeId', 201))).toStrictEqual([]);
+          expect(await listBy(visit, keyIs('mainTicket:assigneeId', 100))).toStrictEqual([1]);
+        }));
+
+        it('reads two keys of one related record in the same request', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const { visit } = await defineTickets(models);
+
+          expect(await listBy(visit, {
+            aggregator: 'or',
+            conditions: [
+              keyIs('mainTicket:assigneeId', 201), keyIs('mainTicket:reviewerId', 100),
+            ],
+          })).toStrictEqual([2]);
+        }));
+
+        it('sorts and serves a key held under an alias by a has-one record', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const { visit } = await defineTickets(models);
+          const [records] = await new ResourcesGetter(visit, null, {
+            ...baseParams,
+            fields: { visit: 'id,mainTicket', mainTicket: 'assigneeId' },
+            page: { number: '1', size: '30' },
+            sort: '-mainTicket.assigneeId,id',
+          }, user).perform();
+
+          expect(ids(records).filter((id) => id !== 1)).toStrictEqual([2, 3]);
+          expect(records.map(({ mainTicket }) => mainTicket?.assigneeId ?? null)
+            .filter((key) => key !== null)).toStrictEqual([100]);
+        }));
+
+        it('follows a composite-key collection whose scope goes through a relation', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(4);
+          const { wallet } = await defineCards(models);
+          const pocket = wallet.sequelize.define('pocket', {
+            name: { type: Sequelize.STRING },
+            ownerId: { type: Sequelize.INTEGER },
+          });
+          pocket.belongsTo(wallet, { foreignKey: 'walletId', constraints: false });
+          models.user.hasMany(pocket, { foreignKey: 'ownerId', constraints: false });
+          await pocket.sync({ force: true });
+          Interface.Schemas.schemas.pocket = {
+            name: 'pocket',
+            idField: 'id',
+            primaryKeys: ['id'],
+            isCompositePrimary: false,
+            fields: [
+              { field: 'id', type: 'Number' },
+              { field: 'name', type: 'String' },
+              { field: 'wallet', type: 'Number', reference: 'wallet.id' },
+            ],
+          };
+          await pocket.bulkCreate([
+            { id: 1, walletId: 1, ownerId: 100 }, { id: 2, walletId: 2, ownerId: 100 },
+          ]);
+          const pocketsOfUserBy = async (value) => {
+            const [records] = await new HasManyGetter(models.user, pocket, null, {
+              ...baseParams,
+              recordId: '100',
+              associationName: 'pockets',
+              filters: JSON.stringify(keyIs('wallet:cardA', value)),
+            }, user).perform();
+            return ids(records);
+          };
+
+          expect(await listBy(pocket, keyIs('wallet:cardA', 1))).toStrictEqual([1]);
+          expect(await listBy(pocket, keyIs('wallet:cardA', 2))).toStrictEqual([]);
+          expect(await pocketsOfUserBy(1)).toStrictEqual([1]);
+          expect(await pocketsOfUserBy(2)).toStrictEqual([]);
+        }, { card: cardScope }, ['card']));
+
+        it('reads a key pointing at a primary key stored under another column name', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const { sequelize } = models.user;
+          const depot = sequelize.define('depot', {
+            depotId: { type: Sequelize.INTEGER, primaryKey: true, field: 'depot_ref' },
+            name: { type: Sequelize.STRING },
+          });
+          const crate = sequelize.define('crate', { name: { type: Sequelize.STRING } });
+          const parcel = sequelize.define('parcel', { name: { type: Sequelize.STRING } });
+          crate.belongsTo(depot, { foreignKey: 'depotId', constraints: false });
+          parcel.belongsTo(crate, { foreignKey: 'crateId', constraints: false });
+          await depot.sync({ force: true });
+          await crate.sync({ force: true });
+          await parcel.sync({ force: true });
+          const schemaOf = (name, idField, fields) => ({
+            name, idField, primaryKeys: [idField], isCompositePrimary: false, fields,
+          });
+          Interface.Schemas.schemas.depot = schemaOf('depot', 'depotId', [
+            { field: 'depotId', type: 'Number', columnName: 'depot_ref' }, { field: 'name', type: 'String' },
+          ]);
+          Interface.Schemas.schemas.crate = schemaOf('crate', 'id', [{ field: 'id', type: 'Number' }]);
+          Interface.Schemas.schemas.parcel = schemaOf('parcel', 'id', [
+            { field: 'id', type: 'Number' }, { field: 'crate', type: 'Number', reference: 'crate.id' },
+          ]);
+          await depot.bulkCreate([{ depotId: 1, name: 'shown' }, { depotId: 2, name: 'other' }]);
+          await crate.bulkCreate([{ id: 1, depotId: 1 }, { id: 2, depotId: 2 }]);
+          await parcel.bulkCreate([{ id: 1, crateId: 1 }, { id: 2, crateId: 2 }]);
+
+          expect(await listBy(parcel, keyIs('crate:depotId', 1))).toStrictEqual([1]);
+          expect(await listBy(parcel, keyIs('crate:depotId', 2))).toStrictEqual([]);
+        }, { depot: { field: 'name', operator: 'equal', value: 'shown' } }, ['depot']));
+
+        it('filters on a related key that is part of the primary key as stored', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const { sequelize } = models.user;
+          const badge = sequelize.define('badge', {
+            userId: { type: Sequelize.INTEGER, primaryKey: true },
+          });
+          const scan = sequelize.define('scan', { name: { type: Sequelize.STRING } });
+          badge.belongsTo(models.user, { foreignKey: 'userId', constraints: false });
+          scan.belongsTo(badge, { foreignKey: 'badgeId', constraints: false });
+          await badge.sync({ force: true });
+          await scan.sync({ force: true });
+          Interface.Schemas.schemas.badge = {
+            name: 'badge',
+            idField: 'userId',
+            primaryKeys: ['userId'],
+            isCompositePrimary: false,
+            fields: [{ field: 'userId', type: 'Number' }],
+          };
+          Interface.Schemas.schemas.scan = {
+            name: 'scan',
+            idField: 'id',
+            primaryKeys: ['id'],
+            isCompositePrimary: false,
+            fields: [
+              { field: 'id', type: 'Number' },
+              { field: 'badge', type: 'Number', reference: 'badge.userId' },
+            ],
+          };
+          await badge.create({ userId: 201 });
+          await scan.create({ id: 1, badgeId: 201 });
+
+          expect(await listBy(scan, keyIs('badge:userId', 201))).toStrictEqual([1]);
+        }));
 
         it('lists the key a request names as the relation is served', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
