@@ -66,6 +66,16 @@ describe('forest-express-sequelize > init', () => {
         });
       });
 
+      it('should contain a function redactRelatedRecords', () => {
+        expect.assertions(1);
+
+        createForestExpressInitSpy((exports) => {
+          expect(exports.redactRelatedRecords).toStrictEqual(expect.any(Function));
+        });
+
+        initForestExpressSequelize();
+      });
+
       describe('should contains a function getLianaVersion', () => {
         it('should return null if bad version is provided', () => {
           expect.assertions(2);
