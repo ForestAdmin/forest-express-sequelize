@@ -168,16 +168,27 @@ class QueryOptions {
   }
 
   /**
-   * The relations joined through a scope, as includes reading their records as stored.
-   * @see readRelatedAsStored
+   * What to load to read the selected records again as stored, when a relation was joined through
+   * a scope; null otherwise.
+   * @see readAsStored
    */
-  get storedRelatedIncludes() {
-    const include = this._buildInclude({ asStored: true }) ?? [];
-    return include.filter(({ as }) => this._relatedScopes[as]);
+  get storedOptions() {
+    if (!this._buildInclude()?.some(({ as }) => this._relatedScopes[as])) return null;
+
+    const { attributes } = this.sequelizeOptions;
+    const include = this._buildInclude({ asStored: true });
+    return { ...(attributes && { attributes }), ...(include && { include }) };
   }
 
   _buildInclude({ asStored = false } = {}) {
-    const fields = [...this._requestedFields, ...this._requestedRelations, ...this._neededFields];
+    const loaded = [...this._requestedFields, ...this._requestedRelations, ...this._neededFields];
+    // A relation joined only to sort on its key loads that key, unless it is loaded whole.
+    const isLoadedWhole = (as) => loaded.includes(as)
+      && !loaded.some((field) => field.startsWith(`${as}.`));
+    const fields = asStored ? loaded : [
+      ...loaded,
+      ...[...this._sortedKeys].filter((field) => !isLoadedWhole(field.split('.')[0])),
+    ];
     const include = [
       ...new QueryBuilder().getIncludes(this._model, fields),
       ...this._customerIncludes,
@@ -185,7 +196,12 @@ class QueryOptions {
       // Includes added by smart field searches may name the association or the model alone.
       const relation = SequelizeCompatibility.normalizeInclude(this._model, given);
       const as = relation.as ?? relation.association?.as;
-      if (asStored) return { ...relation, as };
+      // The rows are already selected: a condition the include brings would hide stored values.
+      if (asStored) {
+        return {
+          ...relation, as, where: undefined, required: false,
+        };
+      }
 
       const where = this._relatedScopes[as];
       const nested = Object.values(this._nestedJoins[as] ?? {});
@@ -241,6 +257,7 @@ class QueryOptions {
     this._requestedFields = new Set();
     this._requestedRelations = new Set();
     this._neededFields = new Set();
+    this._sortedKeys = new Set();
     this._scopes = []; // @see sequelizeScopes getter
 
     // Other sequelize params
@@ -695,7 +712,7 @@ class QueryOptions {
       if (others.length) {
         this._order.push([this._sharedKey([association, ...others]), order]);
         [association, ...others]
-          .forEach(({ as, targetKey }) => this._neededFields.add(`${as}.${targetKey}`));
+          .forEach(({ as, targetKey }) => this._sortedKeys.add(`${as}.${targetKey}`));
         return;
       }
       const sortField = association ? `${association.as}.${association.targetKey}` : field;
@@ -704,7 +721,7 @@ class QueryOptions {
         // Sort on the belongsTo displayed field
         const [associationName, fieldName] = sortField.split('.');
         this._order.push([associationName, fieldName, order]);
-        this._neededFields.add(sortField);
+        (association ? this._sortedKeys : this._neededFields).add(sortField);
       } else {
         this._order.push([sortField, order]);
       }

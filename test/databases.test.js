@@ -3851,6 +3851,90 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           ])).toStrictEqual([[210, 'Abe', 'Abe'], [211, 'Zed', 'Zed']]);
         }));
 
+        it('reads every field of the related records when sorting on their key', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          // A smart field makes the relation load whole, as a collection's own one would.
+          const { fields } = Interface.Schemas.schemas.user;
+          fields.push({
+            field: 'label', type: 'String', isVirtual: true, get: ({ firstName }) => firstName,
+          });
+
+          try {
+            const records = await list(models.address, {
+              ...baseParams, fields: { address: 'id,user', user: 'label' }, sort: 'userId,id',
+            });
+            expect(records.filter(({ id }) => id >= 210).map((record) => record.user.firstName))
+              .toStrictEqual(['Abe', 'Zed']);
+          } finally {
+            fields.pop();
+          }
+        }));
+
+        it('reads the related records of soft-deleted rows a segment lists', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const { sequelize } = models.address;
+          const ticket = sequelize.define('ticket', { title: Sequelize.STRING }, {
+            timestamps: true, paranoid: true, scopes: { all: { paranoid: false } },
+          });
+          ticket.belongsTo(models.user, { as: 'user', foreignKey: 'userId' });
+          const { schemas } = Interface.Schemas;
+          schemas.ticket = {
+            ...schemas.address,
+            name: 'ticket',
+            segments: [{ name: 'All', scope: 'all' }],
+            fields: [
+              { field: 'id', type: 'Number', columnName: 'id' },
+              { field: 'title', type: 'String', columnName: 'title' },
+              { field: 'user', type: 'Number', reference: 'user.primaryId' },
+            ],
+          };
+
+          try {
+            await ticket.sync({ force: true });
+            await ticket.create({ id: 1, title: 'open', userId: 201 });
+            await ticket.create({ id: 2, title: 'removed', userId: 201 });
+            await ticket.destroy({ where: { id: 2 } });
+
+            const records = await list(ticket, {
+              ...baseParams, segment: 'All', sort: 'id', fields: { ticket: 'id,title,user', user: 'firstName' },
+            });
+
+            expect(records.map(({ title, user: holder }) => [title, holder?.firstName]))
+              .toStrictEqual([['open', 'Zed'], ['removed', 'Zed']]);
+          } finally {
+            delete schemas.ticket;
+            await ticket.drop();
+          }
+        }));
+
+        it('reads as stored the relation a smart field search joins with its own condition', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const { Op } = Sequelize;
+          const { fields } = Interface.Schemas.schemas.address;
+          fields.push({
+            field: 'holder',
+            type: 'String',
+            isVirtual: true,
+            get: () => null,
+            search: (query) => {
+              query.include.push({
+                model: models.user, as: 'user', required: false, where: { [Op.or]: [{ firstName: 'Richard' }, { firstName: null }] },
+              });
+              return query;
+            },
+          });
+
+          try {
+            const records = await list(models.address, {
+              ...baseParams, fields: { address: 'id,city,holder' }, search: 'Nice', sort: 'id',
+            });
+            expect(records.map((record) => [Number(record.id), record.user?.firstName]))
+              .toStrictEqual([[211, 'Zed']]);
+          } finally {
+            fields.pop();
+          }
+        }));
+
         it('saves a record back with its link', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
           const records = await list(models.address, listParams);
