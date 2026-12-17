@@ -2,7 +2,7 @@ import { Schemas, scopeManager } from 'forest-express';
 import _ from 'lodash';
 import PrimaryKeysManager from './primary-keys-manager';
 import QueryOptions from './query-options';
-import redactRelatedRecords, { redactForeignKeys } from './related-record-scopes';
+import redactRelatedRecords, { readRelatedAsStored, redactForeignKeys } from './related-record-scopes';
 import extractRequestedFields from './requested-fields-extractor';
 
 class ResourcesGetter {
@@ -42,10 +42,10 @@ class ResourcesGetter {
 
   /** Load records matching current query (w/ pagination) */
   async _getRecords() {
-    const [model, options] = await this._buildQueryOptions();
+    const [model, options, storedRelatedIncludes] = await this._buildQueryOptions();
     const records = await model.findAll(options);
     new PrimaryKeysManager(this._model).annotateRecords(records);
-    if (!this._redact) return records;
+    if (!this._redact) return readRelatedAsStored(this._model, records, storedRelatedIncludes);
     const { fields, timezone } = this._params;
     await redactForeignKeys(this._model, records, fields, this._user, timezone);
     return redactRelatedRecords(this._model, records, this._user, timezone);
@@ -77,8 +77,7 @@ class ResourcesGetter {
       includeRelations: searchExtended,
     });
     if (!forCount) await queryOptions.requireFields(requestedFields);
-    // Code calling the getter itself filters on related records as stored, as it reads them.
-    if (this._redact) await queryOptions.applyRelatedScopes(this._user, timezone);
+    await queryOptions.applyRelatedScopes(this._user, timezone);
     await queryOptions.search(search, searchExtended);
     await queryOptions.filterByConditionTree(filters, timezone);
     await queryOptions.filterByScope(scopeFilters, timezone);
@@ -95,6 +94,7 @@ class ResourcesGetter {
       // add scopes to model
       queryOptions.sequelizeScopes.reduce((m, scope) => m.scope(scope), this._model),
       queryOptions.sequelizeOptions,
+      queryOptions.storedRelatedIncludes,
     ];
   }
 }

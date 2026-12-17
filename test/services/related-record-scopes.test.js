@@ -1,7 +1,7 @@
 import Sequelize from 'sequelize';
 import Interface, { scopeManager } from 'forest-express';
 import HasManyGetter from '../../src/services/has-many-getter';
-import redactRelatedRecords from '../../src/services/related-record-scopes';
+import redactRelatedRecords, { redactCopies } from '../../src/services/related-record-scopes';
 import ResourceGetter from '../../src/services/resource-getter';
 import ResourceUpdater from '../../src/services/resource-updater';
 import ResourcesExporter from '../../src/services/resources-exporter';
@@ -246,5 +246,77 @@ describe('services > related record scopes', () => {
       [Sequelize.Op.or]: [{ label: 'a|b', startsAt }, { label: 'c', startsAt }],
     });
     jest.restoreAllMocks();
+  });
+
+  describe('when redacting copies', () => {
+    const options = { timezone };
+
+    it('copies plain records too', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const records = buildCards().map((card) => card.get({ plain: true }));
+
+      const served = await redactCopies(Card, records, user, options);
+
+      expect(relatedIds(served)).toStrictEqual([[1, 10, 20], [2, null, 21], [3, null, 20]]);
+      expect(relatedIds(records)).toStrictEqual([[1, 10, 20], [2, 11, 21], [3, null, 20]]);
+      jest.restoreAllMocks();
+    });
+
+    it('empties the related record of a record holding a length', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Film = sequelize.define('films', { length: Sequelize.INTEGER });
+      Film.belongsTo(Account, { as: 'account' });
+      const include = cardIncludes.slice(0, 1);
+      const film = Film.build({ id: 1, length: 0, account: { id: 11 } }, { include });
+
+      const [served] = await redactCopies(Film, [film], user, options);
+
+      expect(served.account).toBeNull();
+      jest.restoreAllMocks();
+    });
+
+    it('empties a related record set on the instance alone', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const card = Card.build({ id: 1 });
+      card.account = Account.build({ id: 11 });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect(served.account).toBeNull();
+      expect(card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['an empty timezone', { timezone: '' }, user],
+      ['fields given as a list', { timezone, fields: { cards: ['id', 'account'] } }, user],
+      ['no options of fields', { timezone, fields: undefined }, user],
+    ])('empties the related record with %s', async (_name, given, reader) => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+
+      const served = await redactCopies(Card, buildCards(), reader, given);
+
+      expect(served[1].account).toBeNull();
+      jest.restoreAllMocks();
+    });
+
+    it('empties the relation and warns when its scope cannot be checked', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      scopeManager.getScopeForUser.mockRejectedValue(new Error('Missing required renderingId'));
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation();
+      const records = buildCards();
+
+      const served = await redactCopies(Card, records, {}, options);
+
+      expect(relatedIds(served)).toStrictEqual([[1, null, 20], [2, null, 21], [3, null, 20]]);
+      expect(relatedIds(records)).toStrictEqual([[1, 10, 20], [2, 11, 21], [3, null, 20]]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('accounts'));
+      jest.restoreAllMocks();
+    });
   });
 });

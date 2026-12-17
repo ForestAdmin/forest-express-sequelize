@@ -162,6 +162,19 @@ class QueryOptions {
 
   /** Compute sequelize query `.include` property */
   get _sequelizeInclude() {
+    return this._buildInclude();
+  }
+
+  /**
+   * The relations joined through a scope, as includes reading their records as stored.
+   * @see readRelatedAsStored
+   */
+  get storedRelatedIncludes() {
+    const include = this._buildInclude({ asStored: true }) ?? [];
+    return include.filter(({ as }) => this._relatedScopes[as]);
+  }
+
+  _buildInclude({ asStored = false } = {}) {
     const fields = [...this._requestedFields, ...this._requestedRelations, ...this._neededFields];
     const include = [
       ...new QueryBuilder().getIncludes(this._model, fields),
@@ -170,6 +183,8 @@ class QueryOptions {
       // Includes added by smart field searches may name the association or the model alone.
       const relation = SequelizeCompatibility.normalizeInclude(this._model, given);
       const as = relation.as ?? relation.association?.as;
+      if (asStored) return { ...relation, as };
+
       const where = this._relatedScopes[as];
       const nested = Object.values(this._nestedJoins[as] ?? {});
       const joined = nested.length

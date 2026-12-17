@@ -20,6 +20,7 @@ const ResourceRemover = require('../src/services/resource-remover');
 const HasManyGetter = require('../src/services/has-many-getter');
 const HasManyDissociator = require('../src/services/has-many-dissociator');
 const QueryStatGetter = require('../src/services/query-stat-getter');
+const { redactCopies } = require('../src/services/related-record-scopes');
 
 const baseParams = { timezone: 'Europe/Paris' };
 const user = { renderingId: 1 };
@@ -3816,16 +3817,59 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(ids(records)).toStrictEqual([]);
       }));
 
-      it('reads related values as stored for code calling the getter itself', () => withRelatedScopes(async ({ models }) => {
-        expect.assertions(1);
-        const params = { ...listParams, filters: byFirstName('Zed') };
+      describe('for code calling the getter itself', () => {
+        const asStored = { redactRelatedRecords: false };
+        const list = async (model, params) => {
+          const getter = new ResourcesGetter(model, null, params, user, asStored);
+          const [records] = await getter.perform();
+          return records;
+        };
 
-        const [records] = await new ResourcesGetter(
-          models.address, null, params, user, { redactRelatedRecords: false },
-        ).perform();
+        it.each([['Zed', []], ['Richard', [100, 101, 102, 103]]])('filters on the related value %s as the relation is served', (name, expected) => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const records = await list(models.address, { ...listParams, filters: byFirstName(name) });
+          expect(ids(records).sort()).toStrictEqual(expected);
+        }));
 
-        expect(ids(records)).toStrictEqual([211]);
-      }));
+        it.each([['Zed', []], ['Richard', [100, 101, 102, 103]]])('matches the related value %s in an extended search as the relation is served', (search, expected) => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const params = { ...baseParams, search, searchExtended: '1' };
+          const records = await list(models.address, params);
+          expect(ids(records).sort()).toStrictEqual(expected);
+        }));
+
+        it('sorts as the relation is served and reads the related records as stored', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const served = new ResourcesGetter(models.address, null, { ...listParams, sort: '-user.firstName,id' }, user);
+          const [servedRecords] = await served.perform();
+
+          const records = await list(models.address, { ...listParams, sort: '-user.firstName,id' });
+
+          expect(ids(records)).toStrictEqual(ids(servedRecords));
+          expect(records.filter(({ id }) => id >= 210).map((record) => [
+            Number(record.id), record.user.firstName, record.get({ plain: true }).user.firstName,
+          ])).toStrictEqual([[210, 'Abe', 'Abe'], [211, 'Zed', 'Zed']]);
+        }));
+
+        it('saves a record back with its link', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const records = await list(models.address, listParams);
+          const record = records.find(({ id }) => Number(id) === 211);
+
+          record.city = 'Paris';
+          await record.save();
+
+          const { city, userId } = await models.address.findByPk(211);
+          expect([city, userId]).toStrictEqual(['Paris', 201]);
+        }));
+
+        it('filters and reads as stored when the scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const records = await list(models.address, { ...listParams, filters: byFirstName('Zed') });
+          expect(ids(records)).toStrictEqual([211]);
+          expect(records[0].user.firstName).toBe('Zed');
+        }, { user: userScope }, []));
+      });
 
       it('does not list the related records of a record by a hidden value of theirs', () => withRelatedScopes(async ({ models }) => {
         expect.assertions(2);
@@ -3940,6 +3984,19 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(labels(records)).toStrictEqual(['two']);
         expect(count).toBe(1);
       }, { user: userScope, card: firstNameIs('Zed') }));
+
+      it('reads the related record of a composite-key record as stored for code calling the getter itself', () => withRelatedScopes(async ({ models }) => {
+        expect.assertions(1);
+        const { card } = await defineCards(models);
+        const params = { ...baseParams, fields: { card: 'a,b,label,user', user: 'firstName' }, sort: 'a' };
+
+        const [records] = await new ResourcesGetter(
+          card, null, params, user, { redactRelatedRecords: false },
+        ).perform();
+
+        expect(records.map((record) => [record.label, record.user?.firstName ?? null]))
+          .toStrictEqual([['one', 'Abe'], ['two', 'Zed'], ['three', null]]);
+      }));
 
       it('does not list a record with a composite key by a hidden related value its scope allows', () => withRelatedScopes(async ({ models }) => {
         expect.assertions(1);
@@ -4467,6 +4524,54 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
         expect(stat.value.map(({ key, value }) => [key, Number(value)]).sort())
           .toStrictEqual([['null', 2], ['shown', 1]]);
       }, { place: { field: 'name', operator: 'equal', value: 'shown' } }, ['place']));
+
+      describe('when serving records read as stored', () => {
+        const readAll = async (models) => {
+          const [records] = await new ResourcesGetter(
+            models.address, null, { ...listParams, sort: 'id' }, user, { redactRelatedRecords: false },
+          ).perform();
+          return records;
+        };
+        const byId = (records, id) => records.find((record) => Number(record.id) === id);
+
+        it('empties on a copy the related record the scope hides', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(5);
+          const records = await readAll(models);
+
+          const served = await redactCopies(models.address, records, user, baseParams);
+
+          expect(ids(served)).toStrictEqual(ids(records));
+          expect(byId(served, 211).get({ plain: true })).toMatchObject({ city: 'Nice', user: null });
+          expect(byId(served, 211)).toBeInstanceOf(models.address);
+          expect(byId(records, 211).user.firstName).toBe('Zed');
+          expect(byId(served, 100)).toBe(byId(records, 100));
+        }));
+
+        it('keeps the link of a record saved after it was served', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(3);
+          const record = await new ResourceGetter(
+            models.address, { ...baseParams, recordId: '211' }, user, { redactRelatedRecords: false },
+          ).perform();
+          record.city = 'Paris';
+
+          const [served] = await redactCopies(models.address, [record], user, baseParams);
+          expect([served.city, served.userId, served.user]).toStrictEqual(['Paris', null, null]);
+          expect(record.changed()).toStrictEqual(['city']);
+          await record.save();
+
+          const { city, userId } = await models.address.findByPk(211);
+          expect([city, userId]).toStrictEqual(['Paris', 201]);
+        }));
+
+        it('returns the records given when the scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const records = await readAll(models);
+
+          const served = await redactCopies(models.address, records, user, baseParams);
+
+          expect(served.every((record, index) => record === records[index])).toBe(true);
+        }, { user: userScope }, []));
+      });
 
       describe('on the foreign key of a relation', () => {
         const byUserId = (operator, value) => ({
@@ -5264,19 +5369,36 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
             .toStrictEqual([[1, 100], [2, null], [3, null], [4, null], [5, null]]);
         }));
 
-        it('reads the key as stored for code calling the getter itself', () => withRelatedScopes(async ({ models }) => {
+        it('filters on the key as the relation is served and reads it as stored for code calling the getter itself', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(2);
           const invoice = await defineInvoices(models);
-          const params = {
-            ...byUserId('equal', 201), fields: { invoice: 'id,address', address: 'userId' },
+          const fields = { invoice: 'id,address', address: 'userId' };
+          const list = async (params) => {
+            const [records] = await new ResourcesGetter(
+              invoice, null, { ...params, fields }, user, { redactRelatedRecords: false },
+            ).perform();
+            return records;
           };
 
+          const all = await list({ ...byUserId('equal', 201), filters: undefined });
+
+          expect(ids(await list(byUserId('equal', 201)))).toStrictEqual([]);
+          expect(all.find(({ id }) => id === 2).address.userId).toBe(201);
+        }));
+
+        it('empties on a copy the key a served related record holds', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(3);
+          const invoice = await defineInvoices(models);
           const [records] = await new ResourcesGetter(
-            invoice, null, params, user, { redactRelatedRecords: false },
+            invoice, null, { ...baseParams, fields: { invoice: 'id,address', address: 'userId' }, sort: 'id' }, user, { redactRelatedRecords: false },
           ).perform();
 
-          expect(ids(records)).toStrictEqual([2]);
-          expect(records[0].address.userId).toBe(201);
+          const served = await redactCopies(invoice, records, user, baseParams);
+
+          const keys = (list) => list.map(({ address }) => address?.userId ?? null);
+          expect(keys(served)).toStrictEqual([100, null, null, null, null]);
+          expect(keys(records)).toStrictEqual([100, 201, 50, null, null]);
+          expect(served[0]).toBe(records[0]);
         }));
 
         it('reads the key as stored when the scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
