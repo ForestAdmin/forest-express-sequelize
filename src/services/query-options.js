@@ -329,6 +329,16 @@ class QueryOptions {
       const condition = await this._relatedJoinCondition(target, as);
       if (condition) this._relatedScopes[as] = condition;
     }));
+
+    // Names are checked only where such a scope can reach a key: on a relation, or on the
+    // collections a related record's keys point to.
+    const reached = _.uniq([...associations, ...associations
+      .flatMap(({ target }) => _.values(target.associations))
+      .filter(({ associationType }) => associationType === 'BelongsTo')]
+      .map(({ target }) => target.name));
+    const flags = await Promise.all(reached
+      .map((name) => scopeManager.scopeAppliesToRelatedRecords?.(user, name)));
+    this._checksFields = flags.some(Boolean);
   }
 
   /**
@@ -352,12 +362,13 @@ class QueryOptions {
 
   /**
    * Refuse a field the models do not hold under that very name. A filter or a sort names a field
-   * as the schema does.
+   * as the schema does. Only when a scope applying to related records can reach the request, as
+   * applyRelatedScopes found: otherwise names are read as the database reads them.
    * @param {string} field a field name of this collection, such as 'book:authorId'
    * @param {string} separator what separates the relation from its field
    */
   _checkField(field, separator) {
-    if (!this._relatedScopesContext || typeof field !== 'string') return;
+    if (!this._checksFields || typeof field !== 'string') return;
 
     const [first, name] = field.split(separator);
     let held;
