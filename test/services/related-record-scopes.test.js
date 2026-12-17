@@ -262,6 +262,22 @@ describe('services > related record scopes', () => {
     jest.restoreAllMocks();
   });
 
+  it('reads every record again whatever limit the segment sets', async () => {
+    expect.hasAssertions();
+    const Visit = sequelize.define('visits', { place: Sequelize.STRING }, {
+      scopes: { recent: { limit: 2, offset: 1 } },
+    });
+    const query = jest.spyOn(sequelize, 'query').mockResolvedValue([]);
+    const visits = [1, 2, 3].map((id) => Visit.build({ id }));
+
+    await readAsStored(Visit.scope('recent'), visits, {});
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toContain('IN (1, 2, 3)');
+    expect(query.mock.calls[0][0]).not.toMatch(/LIMIT|OFFSET/);
+    jest.restoreAllMocks();
+  });
+
   describe('when redacting copies', () => {
     const options = { timezone };
 
@@ -499,11 +515,45 @@ describe('services > related record scopes', () => {
       jest.restoreAllMocks();
     });
 
-    it('drops from a copy the smart field values an earlier serialization wrote', async () => {
+    it('empties a key whose getter does not accept null', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Pass = sequelize.define('passes', {
+        accountId: {
+          type: Sequelize.INTEGER,
+          get() { return this.getDataValue('accountId').toString(); },
+        },
+      });
+      Pass.belongsTo(Account, { as: 'account', foreignKey: 'accountId' });
+      const pass = Pass.build({ id: 1, accountId: 11 });
+
+      const [served] = await redactCopies(Pass, [pass], user, options);
+
+      expect([served.accountId, pass.accountId]).toStrictEqual([null, '11']);
+      jest.restoreAllMocks();
+    });
+
+    it('empties what a related record read through a getter of its class holds', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Charge = sequelize.define('charges', {});
+      Charge.belongsTo(Card, { as: 'card' });
+      const [, card] = buildCards();
+      class CustomCharge { get card() { return this.held; } }
+      const charge = Object.assign(new CustomCharge(), { id: 1, held: card });
+
+      const [served] = await redactCopies(Charge, [charge], user, options);
+
+      expect([served.card.id, served.card.account]).toStrictEqual([2, null]);
+      expect(charge.card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it.each(['get', 'value'])('drops from a copy the smart field %s an earlier serialization wrote', async (getter) => {
       expect.hasAssertions();
       setup({ flagged: ['accounts'] });
       Interface.Schemas.schemas.cards.fields.push({
-        field: 'accountLabel', type: 'String', isVirtual: true, get: ({ account }) => account?.id,
+        field: 'accountLabel', type: 'String', isVirtual: true, [getter]: ({ account }) => account?.id,
       });
       const [, card] = buildCards();
       card.accountLabel = 'account 11';

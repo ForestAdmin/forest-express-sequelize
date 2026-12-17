@@ -36,18 +36,13 @@ export function copyRecord(record) {
   return copy;
 }
 
-/** Writes a value on a copy wherever it holds one, without running the setters of its model. */
-export function writeOnCopy(copy, name, value) {
-  [copy, copy.dataValues]
-    .filter((holder) => holder && Object.hasOwnProperty.call(holder, name))
-    .forEach((holder) => setOwn(holder, name, value));
-}
-
 /**
- * Empties a value on a copy wherever it holds one, without running the setters of its model. A
- * value read through a getter of its own is hidden behind an empty one on the copy.
+ * Writes a value on a copy, running neither the setters nor the getters of its model. Set as the
+ * copy's own, it also stands before a getter of the record's class.
  */
-export function emptyOnCopy(copy, name) {
-  writeOnCopy(copy, name, null);
-  if (!_.isNil(copy[name])) setOwn(copy, name, null);
+export function writeOnCopy(copy, name, value) {
+  if (copy.dataValues && Object.hasOwnProperty.call(copy.dataValues, name)) {
+    setOwn(copy.dataValues, name, value);
+  }
+  setOwn(copy, name, value);
 }
