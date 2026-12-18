@@ -1,10 +1,40 @@
 import { pick } from 'lodash';
-import { logger } from 'forest-express';
+import { logger, Schemas } from 'forest-express';
 import Operators from '../utils/operators';
 import QueryUtils from '../utils/query';
+import SequelizeCompatibility from '../utils/sequelize-compatibility';
+import { copyRecord, valuesOf, writeOnCopy } from '../utils/sequelize-record-copy';
 import QueryOptions from './query-options';
 
 const TO_ONE = ['BelongsTo', 'HasOne'];
+
+const toOneOf = (model) => Object.values(model.associations)
+  .filter(({ associationType }) => TO_ONE.includes(associationType));
+
+/**
+ * Finds records by primary key: the condition selecting them, and a key to match them by, in which
+ * a number and the same number as a string are equal. Built from the raw key values, so composite
+ * keys need no packing into strings.
+ */
+function primaryKeysOf(model) {
+  const names = Object.keys(model.primaryKeys);
+  const { OR } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
+  const comparable = (value) => (['number', 'bigint'].includes(typeof value) ? String(value) : value);
+  return {
+    names,
+    isKeyed: (record) => names.every((name) => (valuesOf(record)[name] ?? null) !== null),
+    keyOf: (record) => JSON.stringify(names.map((name) => comparable(valuesOf(record)[name]))),
+    whereOf: (records) => (names.length === 1
+      ? { [names[0]]: [...new Set(records.map((record) => valuesOf(record)[names[0]]))] }
+      : { [OR]: records.map((record) => pick(valuesOf(record), names)) }),
+  };
+}
+
+function emptyValue(record, name) {
+  record[name] = null;
+  if (record.dataValues) record.dataValues[name] = null;
+}
+const inPlace = { hide: emptyValue, warn: (_collection, message) => logger.warn(message) };
 
 /**
  * Empties a to-one related record that its own collection's scope hides, when the server flags
@@ -16,48 +46,40 @@ const TO_ONE = ['BelongsTo', 'HasOne'];
  * A relation whose check fails is served empty rather than failing the request, which may
  * follow a write that is already saved.
  */
-async function redactRelatedRecords(model, records, user, timezone) {
-  const associations = Object.values(model.associations)
-    .filter((association) => TO_ONE.includes(association.associationType));
-
-  await Promise.all(associations.map(async ({ as, target }) => {
+async function redactRelatedRecords(model, records, user, timezone, { hide, warn } = inPlace) {
+  await Promise.all(toOneOf(model).map(async ({ as, target }) => {
     const loaded = records.filter((record) => record?.[as]);
     if (!loaded.length) return;
 
-    const primaryKeys = Object.keys(target.primaryKeys);
-    const keyOf = (record) => JSON.stringify(primaryKeys.map((key) => record[key]));
-    let visibleKeys;
+    const keys = primaryKeysOf(target);
+    const keyed = loaded.map((record) => record[as]).filter(keys.isKeyed);
+    let visibleKeys = new Set();
 
     try {
       // Not flagged, or without a primary key to match the loaded records: served as stored.
       const scope = await QueryOptions.getRelatedScope(target, user, timezone);
       if (!scope) return;
 
-      const operators = Operators.getInstance({ Sequelize: target.sequelize.constructor });
-      // Built from the raw key values, so composite keys need no packing into strings.
-      const idsWhere = primaryKeys.length === 1
-        ? { [primaryKeys[0]]: [...new Set(loaded.map((record) => record[as][primaryKeys[0]]))] }
-        : { [operators.OR]: loaded.map((record) => pick(record[as], primaryKeys)) };
-
-      const visible = await target.unscoped().findAll({
-        where: QueryUtils.mergeWhere(operators, idsWhere, scope.where),
-        ...(scope.include && { include: scope.include }),
-        attributes: primaryKeys,
-      });
-      visibleKeys = new Set(visible.map(keyOf));
+      if (keyed.length) {
+        const operators = Operators.getInstance({ Sequelize: target.sequelize.constructor });
+        const visible = await target.unscoped().findAll({
+          where: QueryUtils.mergeWhere(operators, keys.whereOf(keyed), scope.where),
+          ...(scope.include && { include: scope.include }),
+          attributes: keys.names,
+        });
+        visibleKeys = new Set(visible.map(keys.keyOf));
+      }
+      if (keyed.length < loaded.length) throw new Error('loaded without their primary key');
     } catch (error) {
-      logger.warn(
+      warn(
+        target.name,
         `Related ${target.name} records served empty, their scope could not be checked: ${error.message}`,
       );
-      visibleKeys = new Set();
     }
 
     loaded
-      .filter((record) => !visibleKeys.has(keyOf(record[as])))
-      .forEach((record) => {
-        record[as] = null;
-        if (record.dataValues) record.dataValues[as] = null;
-      });
+      .filter((record) => !visibleKeys.has(keys.keyOf(record[as])))
+      .forEach((record) => hide(record, as));
   }));
 
   return records;
@@ -70,7 +92,9 @@ async function redactRelatedRecords(model, records, user, timezone) {
  * checked with one query under its scope, restricted to the keys of the loaded records.
  * @param {string} [fields] the comma-separated fields requested on model
  */
-async function redactKeysOf(model, records, fields, user, timezone) {
+async function redactKeysOf(
+  model, records, fields, user, timezone, { hide, warn } = inPlace,
+) {
   const requested = fields?.split(',') ?? [];
   const keyColumns = model.primaryKeyAttributes.map((key) => model.rawAttributes[key].field);
   const associations = Object.values(model.associations).filter((association) => (
@@ -98,7 +122,8 @@ async function redactKeysOf(model, records, fields, user, timezone) {
       });
       visibleKeys = new Set(visible.map((record) => String(record[targetKey])));
     } catch (error) {
-      logger.warn(
+      warn(
+        target.name,
         `Keys of related ${target.name} records served empty, their scope could not be checked: ${error.message}`,
       );
       visibleKeys = new Set();
@@ -107,10 +132,7 @@ async function redactKeysOf(model, records, fields, user, timezone) {
     records
       .filter((record) => keys.includes(record?.[foreignKey])
         && !visibleKeys.has(String(record[foreignKey])))
-      .forEach((record) => {
-        record[foreignKey] = null;
-        if (record.dataValues) record.dataValues[foreignKey] = null;
-      });
+      .forEach((record) => hide(record, foreignKey));
   }));
 }
 
@@ -121,8 +143,7 @@ async function redactKeysOf(model, records, fields, user, timezone) {
  * for model and by relation for the related records
  */
 async function redactForeignKeys(model, records, fields, user, timezone) {
-  const associations = Object.values(model.associations)
-    .filter(({ as, associationType }) => TO_ONE.includes(associationType) && fields?.[as]);
+  const associations = toOneOf(model).filter(({ as }) => fields?.[as]);
 
   await Promise.all([
     redactKeysOf(model, records, fields?.[model.name], user, timezone),
@@ -132,5 +153,106 @@ async function redactForeignKeys(model, records, fields, user, timezone) {
   ]);
 }
 
-export { redactForeignKeys };
+/**
+ * Reads again, as stored, the records selected through the scopes of related collections: filters,
+ * searches and sorts apply these scopes, while code calling the getter itself works with the full
+ * record. A model without a primary key has no way to find its rows again, so its hidden related
+ * records stay empty.
+ * @param {sequelize.model} model the model the records were selected from, its segment applied, so
+ * that the soft-deleted rows a segment lists are found again
+ * @param {object} options the attributes and includes to load, see QueryOptions.storedOptions
+ */
+async function readAsStored(model, records, options) {
+  const keys = primaryKeysOf(model);
+  if (!records.length || !keys.names.length) return records;
+
+  const stored = await model.findAll(SequelizeCompatibility.postProcess(model, {
+    // The rows are already selected: a limit the segment sets would leave some of them out.
+    ...options, where: keys.whereOf(records), limit: null, offset: null,
+  }));
+  const storedByKey = new Map(stored.map((record) => [keys.keyOf(record), record]));
+  return records.map((record) => storedByKey.get(keys.keyOf(record)) ?? record);
+}
+
+/** The related records a record holds loaded, less those hidden: [relation, record, its model]. */
+const relatedRecordsOf = (model, record, hidden) => toOneOf(model)
+  .filter(({ as }) => record[as] && !hidden.get(record)?.has(as))
+  .map(({ as, target }) => [as, record[as], target]);
+
+/** Every key and related record to hide, however deep the related records were loaded. */
+async function findHidden(model, records, user, timezone, output, seen = new Set()) {
+  const unseen = [...new Set(records)].filter((record) => record && !seen.has(record));
+  if (!unseen.length) return;
+  unseen.forEach((record) => seen.add(record));
+
+  const everyField = Object.keys(model.rawAttributes).join(',');
+  await Promise.all([
+    redactKeysOf(model, unseen, everyField, user, timezone, output),
+    redactRelatedRecords(model, unseen, user, timezone, output),
+    ...toOneOf(model).map(({ as, target }) => findHidden(
+      target, unseen.map((record) => record[as]), user, timezone, output, seen,
+    )),
+  ]);
+}
+
+function holdsHidden(model, record, hidden, seen = new Set()) {
+  if (hidden.has(record)) return true;
+  if (seen.has(record)) return false;
+  seen.add(record);
+  return relatedRecordsOf(model, record, hidden)
+    .some(([, related, target]) => holdsHidden(target, related, hidden, seen));
+}
+
+/** A copy of a record and of the related records it holds, with the hidden ones empty. */
+function copyWithoutHidden(model, record, hidden, copies = new Map()) {
+  if (copies.has(record)) return copies.get(record);
+
+  const copy = copyRecord(record);
+  copies.set(record, copy);
+
+  // A smart field value an earlier serialization wrote may come from a record hidden here. One
+  // custom code set itself is dropped with it, as nothing tells them apart.
+  (Schemas.schemas[model.name]?.fields ?? [])
+    .filter(({
+      field, isVirtual, get, value,
+    }) => (
+      isVirtual && (get || value) && Object.hasOwnProperty.call(copy, field)))
+    .forEach(({ field }) => { delete copy[field]; });
+
+  (hidden.get(record) ?? []).forEach((name) => writeOnCopy(copy, name, null));
+  relatedRecordsOf(model, record, hidden).forEach(([as, related, target]) => {
+    writeOnCopy(copy, as, copyWithoutHidden(target, related, hidden, copies));
+  });
+  return copy;
+}
+
+/**
+ * The records to serve for records read as stored: a copy where the scope of a related collection
+ * hides something, the record given otherwise. The records given are never modified. Every foreign
+ * key is checked, since a serializer may write one the request does not name. A collection whose
+ * scope cannot be checked is warned about once.
+ */
+async function redactCopies(model, records, user, { timezone } = {}) {
+  const hidden = new Map();
+  const warned = new Set();
+  await findHidden(model, records, user, timezone || 'UTC', {
+    hide: (record, name) => {
+      if (!hidden.has(record)) hidden.set(record, new Set());
+      hidden.get(record).add(name);
+    },
+    warn: (collection, message) => {
+      if (!warned.has(collection)) logger.warn(message);
+      warned.add(collection);
+    },
+  });
+  if (!hidden.size) return records;
+
+  return records.map((record) => (
+    record && holdsHidden(model, record, hidden)
+      ? copyWithoutHidden(model, record, hidden)
+      : record
+  ));
+}
+
+export { readAsStored, redactCopies, redactForeignKeys };
 export default redactRelatedRecords;
