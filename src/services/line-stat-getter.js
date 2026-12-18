@@ -232,11 +232,11 @@ ${groupByDateFieldFormated}), 'yyyy-MM-dd 00:00:00')`);
     return records;
   }
 
-  function getAggregate(queryOptions) {
+  function getAggregate(aggregateField) {
     return [
       options.Sequelize.fn(
         params.aggregator.toLowerCase(),
-        options.Sequelize.col(getAggregateField(queryOptions)),
+        options.Sequelize.col(aggregateField),
       ),
       'value',
     ];
@@ -263,9 +263,10 @@ ${groupByDateFieldFormated}), 'yyyy-MM-dd 00:00:00')`);
     await queryOptions.filterByConditionTree(filter, timezone);
     await queryOptions.filterByScope(scopeFilters, timezone);
 
+    const aggregateField = getAggregateField(queryOptions);
     const sequelizeOptions = {
       ...queryOptions.sequelizeOptions,
-      attributes: [getGroupByDateInterval(timezone), getAggregate(queryOptions)],
+      attributes: [getGroupByDateInterval(timezone), getAggregate(aggregateField)],
       group: getGroupBy(),
       order: getOrder(),
       raw: true,

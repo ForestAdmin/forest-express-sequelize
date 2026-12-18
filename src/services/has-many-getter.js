@@ -18,7 +18,7 @@ class HasManyGetter extends ResourcesGetter {
 
     new PrimaryKeysManager(this._model).annotateRecords(records);
     const { fields, timezone } = this._params;
-    await redactForeignKeys(this._model, records, fields?.[this._model.name], this._user, timezone);
+    await redactForeignKeys(this._model, records, fields, this._user, timezone);
     return redactRelatedRecords(this._model, records, this._user, timezone);
   }
 
@@ -52,7 +52,10 @@ class HasManyGetter extends ResourcesGetter {
 
       // Order with the relation (https://github.com/sequelize/sequelize/issues/4553)
       if (options.order) {
-        parentOptions.order = options.order.map((fields) => [associationName, ...fields]);
+        parentOptions.order = options.order.map((fields) => (
+          // An expression names its own aliases.
+          typeof fields[0] === 'string' ? [associationName, ...fields] : fields
+        ));
       }
     }
 

@@ -8,6 +8,16 @@ import QueryUtils from './query';
  */
 const JOIN_CONDITION = Symbol('joinCondition');
 
+function queryGenerator(sequelize) {
+  const queryInterface = sequelize.getQueryInterface();
+  return queryInterface.queryGenerator ?? queryInterface.QueryGenerator;
+}
+
+/** A table alias or a column name, quoted for the dialect of the connection. */
+function quoteIdentifier(sequelize, name) {
+  return queryGenerator(sequelize).quoteIdentifier(name);
+}
+
 /**
  * The SELECT that model.findAll(options) would run, as SQL to nest in another query. It goes
  * through the steps findAll takes before generating its SQL, so includes and paranoid models read
@@ -51,9 +61,9 @@ function selectSql(model, options) {
   model.sequelize.constructor.Utils.mapFinderOptions(selectOptions, model);
   model._paranoidClause(model, selectOptions);
 
-  const queryInterface = model.sequelize.getQueryInterface();
-  const generator = queryInterface.queryGenerator ?? queryInterface.QueryGenerator;
-  return generator.selectQuery(model.getTableName(), selectOptions, model).replace(/;\s*$/, '');
+  const sql = queryGenerator(model.sequelize)
+    .selectQuery(model.getTableName(), selectOptions, model);
+  return sql.replace(/;\s*$/, '');
 }
 
 /**
@@ -199,6 +209,7 @@ function removeDuplicateAssociations(model, includeList) {
 
 exports.JOIN_CONDITION = JOIN_CONDITION;
 exports.normalizeInclude = normalizeInclude;
+exports.quoteIdentifier = quoteIdentifier;
 exports.selectSql = selectSql;
 
 exports.postProcess = (model, rawOptions) => {

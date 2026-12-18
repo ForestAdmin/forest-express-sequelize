@@ -3,6 +3,7 @@ import {
 } from 'forest-express';
 import _ from 'lodash';
 import { isMSSQL } from '../utils/database';
+import ObjectTools from '../utils/object-tools';
 import Operators from '../utils/operators';
 import Orm from '../utils/orm';
 import QueryUtils from '../utils/query';
@@ -56,6 +57,48 @@ function primaryKeyCondition(model, { where, include }, alias) {
     tableAs: 'forest_scoped',
   });
   return { [AND]: [sequelize.literal(`EXISTS (${sql})`)] };
+}
+
+/**
+ * The BelongsTo associations of model whose foreign key is `field`: several may share one key. A
+ * foreign key that is also a primary key identifies the record itself, so it has none.
+ */
+function belongsToOfKey(model, field) {
+  if (model.primaryKeyAttributes.includes(field)) return [];
+  return _.values(model.associations).filter((association) => (
+    association.associationType === 'BelongsTo'
+      && [association.foreignKey, association.identifierField].includes(field)
+  ));
+}
+
+/**
+ * A condition on a foreign key, read through every field given: the related keys of the relations
+ * holding it. It is served only when each of them shows its record, else it reads as empty.
+ */
+function conditionOnSharedKey(condition, [field, ...others]) {
+  const read = { ...condition, field };
+  if (!others.length) return read;
+
+  const { operator, value } = condition;
+  const matchesEmpty = operator === 'blank' || (operator === 'equal' && _.isNil(value));
+  return {
+    aggregator: matchesEmpty ? 'or' : 'and',
+    conditions: [read, ...others.map((other) => (
+      { field: other, operator: matchesEmpty ? 'blank' : 'present', value: null }
+    ))],
+  };
+}
+
+/** Whether `name` is an attribute of model, its column or a field of its schema, as written. */
+function holdsField(model, name) {
+  return _.has(model.rawAttributes, [name])
+    || _.some(model.rawAttributes, { field: name })
+    || _.some(Schemas.schemas[model.name]?.fields, { field: name });
+}
+
+/** Whether `name` is a JSON attribute of model: a filter may name a path in it. */
+function holdsJson(model, name) {
+  return ['JSON', 'JSONB'].includes(_.get(model.rawAttributes, [name, 'type', 'key']));
 }
 
 /**
@@ -128,12 +171,16 @@ class QueryOptions {
       const relation = SequelizeCompatibility.normalizeInclude(this._model, given);
       const as = relation.as ?? relation.association?.as;
       const where = this._relatedScopes[as];
-      if (!where) return relation;
+      const nested = Object.values(this._nestedJoins[as] ?? {});
+      const joined = nested.length
+        ? { ...relation, include: [relation.include ?? [], nested].flat() }
+        : relation;
+      if (!where) return joined;
 
       // Not required unless the include asks: a related record the scope hides joins as empty, and
       // its row is kept. A condition the include brings still filters the rows.
       return {
-        ...relation,
+        ...joined,
         as,
         required: relation.required ?? false,
         [SequelizeCompatibility.JOIN_CONDITION]: where,
@@ -186,6 +233,7 @@ class QueryOptions {
     this._limit = undefined;
     this._customerIncludes = [];
     this._relatedScopes = {}; // @see applyRelatedScopes
+    this._nestedJoins = {}; // @see _joinNestedForeignKey
 
     if (this._options.includeRelations) {
       _.values(this._model.associations)
@@ -225,23 +273,42 @@ class QueryOptions {
     if (!filters) return;
 
     // A foreign key of a relation joined through its scope is read as the relation is served.
-    const readKeys = (node) => {
-      if (Array.isArray(node?.conditions)) {
-        return { ...node, conditions: node.conditions.map(readKeys) };
+    const servedColumns = {};
+    const readKeys = async (node) => {
+      // Told apart as the parser does. It refuses a group with no list of conditions.
+      if (node?.aggregator) {
+        return Array.isArray(node.conditions)
+          ? { ...node, conditions: await Promise.all(node.conditions.map(readKeys)) }
+          : node;
       }
-      const association = this._scopedForeignKey(node?.field);
-      return association ? { ...node, field: `${association.as}:${association.targetKey}` } : node;
+      this._checkField(node?.field, ':');
+      const keys = this._scopedForeignKeys(node?.field)
+        .map(({ as, targetKey }) => `${as}:${targetKey}`);
+      if (keys.length) return conditionOnSharedKey(node, keys);
+      const nested = await this._joinNestedForeignKey(node?.field, ':');
+      if (nested) {
+        const { relation, association: { as, targetKeyField } } = nested;
+        servedColumns[node.field] = `$${relation}.${as}.${targetKeyField}$`;
+      }
+      return node;
     };
-    await this._filterByTree(readKeys(BaseFiltersParser.parseFiltersString(filters)), timezone);
+    const tree = await readKeys(BaseFiltersParser.parseFiltersString(filters));
+    await this._filterByTree(tree, timezone, servedColumns);
   }
 
-  /** Apply a condition tree, reading every field as stored. */
-  async _filterByTree(filters, timezone) {
+  /**
+   * Apply a condition tree, reading every field as stored but those of servedColumns.
+   * @param {Record<string, string>} [servedColumns] the where key to read a field from, by field
+   */
+  async _filterByTree(filters, timezone, servedColumns = {}) {
     if (!filters) return;
 
     const filterParser = new FiltersParser(this._schema, timezone, { Sequelize: this._Sequelize });
     const whereClause = await filterParser.perform(filters);
-    this._where.push(whereClause);
+    const whereKeys = _.mapKeys(servedColumns, (column, field) => filterParser.formatField(field));
+    this._where.push(_.isEmpty(whereKeys)
+      ? whereClause
+      : ObjectTools.mapKeysDeep(whereClause, (key) => whereKeys[key] ?? key));
 
     const associations = await filterParser.getAssociations(filters);
     associations.forEach((association) => this._neededFields.add(association));
@@ -254,24 +321,116 @@ class QueryOptions {
    * @param {string} timezone timezone of the user (required if a scope filters on dates)
    */
   async applyRelatedScopes(user, timezone) {
+    this._relatedScopesContext = { user, timezone };
     const associations = _.values(this._model.associations)
       .filter((association) => TO_ONE.includes(association.associationType));
 
     await Promise.all(associations.map(async ({ as, target }) => {
-      const scope = await QueryOptions.getRelatedScope(target, user, timezone);
-      if (!scope?.where) return;
-      if (!scope.include) {
-        this._relatedScopes[as] = scope.where;
-        return;
-      }
-
-      // A scope going through relations of its own is checked by key: nested in this join, its
-      // conditions would name the wrong aliases. Where no key can be matched, the relation is
-      // filtered on as stored: see primaryKeyCondition for those cases.
-      const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
-      const condition = primaryKeyCondition(target, scope, alias);
+      const condition = await this._relatedJoinCondition(target, as);
       if (condition) this._relatedScopes[as] = condition;
     }));
+
+    // Names are checked only where such a scope can reach a key: on a relation, or on the
+    // collections a related record's keys point to.
+    const reached = _.uniq([...associations, ...associations
+      .flatMap(({ target }) => _.values(target.associations))
+      .filter(({ associationType }) => associationType === 'BelongsTo')]
+      .map(({ target }) => target.name));
+    const flags = await Promise.all(reached
+      .map((name) => scopeManager.scopeAppliesToRelatedRecords?.(user, name)));
+    this._checksFields = flags.some(Boolean);
+  }
+
+  /**
+   * The condition joining a related collection through its scope, when that scope applies to
+   * related records.
+   * @param {sequelize.model} target the related collection
+   * @param {string} as the alias it is joined under, from this collection
+   */
+  async _relatedJoinCondition(target, as) {
+    const { user, timezone } = this._relatedScopesContext;
+    const scope = await QueryOptions.getRelatedScope(target, user, timezone);
+    if (!scope?.where) return null;
+    if (!scope.include) return scope.where;
+
+    // A scope going through relations of its own is checked by key: nested in this join, its
+    // conditions would name the wrong aliases. Where no key can be matched, the relation is
+    // filtered on as stored: see primaryKeyCondition for those cases.
+    const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
+    return primaryKeyCondition(target, scope, alias);
+  }
+
+  /**
+   * Refuse a field the models do not hold under that very name. A filter or a sort names a field
+   * as the schema does. Only when a scope applying to related records can reach the request, as
+   * applyRelatedScopes found: otherwise names are read as the database reads them.
+   * @param {string} field a field name of this collection, such as 'book:authorId'
+   * @param {string} separator what separates the relation from its field
+   */
+  _checkField(field, separator) {
+    if (!this._checksFields || typeof field !== 'string') return;
+
+    const [first, name] = field.split(separator);
+    let held;
+    if (name === undefined) {
+      held = holdsField(this._model, first) || holdsJson(this._model, first.split('.')[0]);
+    } else if (_.has(this._model.associations, [first])) {
+      held = holdsField(this._model.associations[first].target, name);
+    } else {
+      // A smart relationship: its own filter reads the condition.
+      held = _.some(this._schema?.fields, { field: first, isVirtual: true });
+    }
+    if (!held) throw new ErrorHTTP422(`Field '${field}' not found on ${this._model.name}`);
+  }
+
+  /**
+   * When `field` is a foreign key that a to-one related record holds, join the relation it belongs
+   * to through its scope, so the key is read there as that relation is served. None when `field` is
+   * no such key, or is read as stored.
+   * @param {string} field a field name of this collection, such as 'book:authorId'
+   * @param {string} separator what separates the relation from its field
+   * @returns {Promise<{relation: string, association}|null>}
+   */
+  async _joinNestedForeignKey(field, separator) {
+    if (!this._relatedScopesContext || typeof field !== 'string') return null;
+
+    const [as, key] = field.split(separator);
+    const relation = this._model.associations[as];
+    if (!key || !TO_ONE.includes(relation?.associationType)) return null;
+
+    const joins = await Promise.all(belongsToOfKey(relation.target, key)
+      .map(async (association) => ({
+        association,
+        condition: await this._relatedJoinCondition(association.target, `${as}->${association.as}`),
+      })));
+    const [{ association, condition } = {}, ...others] = joins.filter((join) => join.condition);
+    if (!association) return null;
+
+    // The key is served only when each relation sharing it shows its record.
+    const { AND, IN } = Operators.getInstance({ Sequelize: this._Sequelize });
+    const { user, timezone } = this._relatedScopesContext;
+    const conditions = await Promise.all(others.map(async (other) => {
+      const { target, targetKey } = other.association;
+      const { where, include } = await QueryOptions.getRelatedScope(target, user, timezone);
+      const sql = SequelizeCompatibility.selectSql(
+        target.unscoped(), { where, include, attributes: [targetKey] },
+      );
+      return { [association.targetKey]: { [IN]: target.sequelize.literal(`(${sql})`) } };
+    }));
+
+    this._nestedJoins[as] = {
+      ...this._nestedJoins[as],
+      [association.as]: {
+        model: association.target.unscoped(),
+        as: association.as,
+        attributes: [],
+        required: false,
+        [SequelizeCompatibility.JOIN_CONDITION]: conditions.length
+          ? { [AND]: [condition, ...conditions] }
+          : condition,
+      },
+    };
+    return { relation: as, association };
   }
 
   /**
@@ -343,28 +502,41 @@ class QueryOptions {
   }
 
   /**
-   * The BelongsTo association joined through its scope whose foreign key is `field`, if any. A
-   * foreign key that is also a primary key is read as stored.
+   * The BelongsTo associations joined through their scope whose foreign key is `field`.
    * @param {string} field a field name of this collection
    */
-  _scopedForeignKey(field) {
-    if (_.isEmpty(this._relatedScopes) || this._model.primaryKeyAttributes.includes(field)) {
-      return undefined;
-    }
-    return _.values(this._model.associations).find((association) => (
-      association.associationType === 'BelongsTo'
-        && this._relatedScopes[association.as]
-        && [association.foreignKey, association.identifierField].includes(field)
-    ));
+  _scopedForeignKeys(field) {
+    if (_.isEmpty(this._relatedScopes)) return [];
+    return belongsToOfKey(this._model, field).filter(({ as }) => this._relatedScopes[as]);
+  }
+
+  /**
+   * The foreign key that several relations share, empty unless each of them shows its record.
+   * @param {Array} associations the associations, joined through their scope
+   */
+  _sharedKey(associations) {
+    const [key, ...others] = associations.map(({ as, targetKeyField }) => {
+      const alias = this._options.tableAlias ? `${this._options.tableAlias}->${as}` : as;
+      return [alias, targetKeyField]
+        .map((name) => SequelizeCompatibility.quoteIdentifier(this._model.sequelize, name)).join('.');
+    });
+    const shown = others.map((other) => `${other} IS NOT NULL`).join(' AND ');
+    return this._Sequelize.literal(`CASE WHEN ${shown} THEN ${key} END`);
   }
 
   /**
    * The column a chart aggregates for a field of this collection. The foreign key of a relation
-   * joined through its scope reads the related key, as the relation is served.
+   * joined through its scope reads the related key, as the relation is served. When several
+   * relations share the key, the rows one of them serves as empty are left out, as an aggregate
+   * ignores them: call it before reading sequelizeOptions.
    * @param {string} fieldName a field name of this collection
    */
   aggregateColumn(fieldName) {
-    const association = this._scopedForeignKey(fieldName);
+    const [association, ...others] = this._scopedForeignKeys(fieldName);
+    const { NE } = Operators.getInstance({ Sequelize: this._Sequelize });
+    others.forEach(({ as, targetKeyField }) => {
+      this._where.push({ [`$${as}.${targetKeyField}$`]: { [NE]: null } });
+    });
     return association
       ? `${association.as}.${association.targetKeyField}`
       : `${this._model.name}.${Orm.getColumnName(this._schema, fieldName)}`;
@@ -486,11 +658,29 @@ class QueryOptions {
   async sort(sortString) {
     if (!sortString) return;
 
-    sortString.split(',').filter(Boolean).forEach((sortChunk) => {
+    const sorts = await Promise.all(sortString.split(',').filter(Boolean).map(async (sortChunk) => {
       const [field, order] = sortChunk[0] === '-'
         ? [sortChunk.substring(1), 'DESC']
         : [sortChunk, 'ASC'];
-      const association = this._scopedForeignKey(field);
+      this._checkField(field, '.');
+      return { field, order, nested: await this._joinNestedForeignKey(field, '.') };
+    }));
+
+    sorts.forEach(({ field, order, nested }) => {
+      if (nested) {
+        const { relation, association } = nested;
+        this._order.push([relation, association.as, association.targetKey, order]);
+        this._neededFields.add(field);
+        return;
+      }
+
+      const [association, ...others] = this._scopedForeignKeys(field);
+      if (others.length) {
+        this._order.push([this._sharedKey([association, ...others]), order]);
+        [association, ...others]
+          .forEach(({ as, targetKey }) => this._neededFields.add(`${as}.${targetKey}`));
+        return;
+      }
       const sortField = association ? `${association.as}.${association.targetKey}` : field;
 
       if (sortField.includes('.')) {
