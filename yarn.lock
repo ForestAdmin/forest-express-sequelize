@@ -5501,10 +5501,10 @@ for-each@^0.3.5:
   dependencies:
     is-callable "^1.2.7"
 
-forest-express@10.10.3:
-  version "10.10.3"
-  resolved "https://registry.yarnpkg.com/forest-express/-/forest-express-10.10.3.tgz#972af67f93a3d8f906e69fd0a585f65dcd505ad5"
-  integrity sha512-F9dZfFJ0QSEdCmqNsmRtWSbv/nv2t2flLWW/dkZrngVHVgjqHWgDIk0ksxvVlKOrNJQutH1N/1C9salei4HzMg==
+forest-express@10.12.2:
+  version "10.12.2"
+  resolved "https://registry.yarnpkg.com/forest-express/-/forest-express-10.12.2.tgz#d30b736722d66eaab021aa60b97b5f28bde7330c"
+  integrity sha512-rsCwSvCcYbmvL261o/zMPI8Lk1pr+FM8bTuLvQSh1Hi+PXOigjJh7/LQYze/lnuPnzgoTfRLv5jlFZirNoPLeQ==
   dependencies:
     "@babel/runtime" "7.19.0"
     "@forestadmin/context" "1.42.11"

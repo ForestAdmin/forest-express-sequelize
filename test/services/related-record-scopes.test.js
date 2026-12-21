@@ -1,7 +1,7 @@
 import Sequelize from 'sequelize';
 import Interface, { scopeManager } from 'forest-express';
 import HasManyGetter from '../../src/services/has-many-getter';
-import redactRelatedRecords from '../../src/services/related-record-scopes';
+import redactRelatedRecords, { readAsStored, redactCopies } from '../../src/services/related-record-scopes';
 import ResourceGetter from '../../src/services/resource-getter';
 import ResourceUpdater from '../../src/services/resource-updater';
 import ResourcesExporter from '../../src/services/resources-exporter';
@@ -246,5 +246,347 @@ describe('services > related record scopes', () => {
       [Sequelize.Op.or]: [{ label: 'a|b', startsAt }, { label: 'c', startsAt }],
     });
     jest.restoreAllMocks();
+  });
+
+  it('leaves the records given when their model has no primary key to read them again by', async () => {
+    expect.hasAssertions();
+    const Visit = sequelize.define('visits', { place: Sequelize.STRING });
+    Visit.removeAttribute('id');
+    const findAll = jest.spyOn(Visit, 'findAll').mockResolvedValue([]);
+    const visits = [Visit.build({ place: 'a' }), Visit.build({ place: 'b' })];
+
+    const records = await readAsStored(Visit, visits, {});
+
+    expect(records).toBe(visits);
+    expect(findAll).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
+  });
+
+  it('keeps a record the second read does not find', async () => {
+    expect.hasAssertions();
+    const card = Card.build({ id: 1 });
+    jest.spyOn(sequelize, 'query').mockResolvedValue([]);
+
+    expect(await readAsStored(Card, [card], {})).toStrictEqual([card]);
+    jest.restoreAllMocks();
+  });
+
+  it('reads every record again whatever limit the segment sets', async () => {
+    expect.hasAssertions();
+    const Visit = sequelize.define('visits', { place: Sequelize.STRING }, {
+      scopes: { recent: { limit: 2, offset: 1 } },
+    });
+    const query = jest.spyOn(sequelize, 'query').mockResolvedValue([]);
+    const visits = [1, 2, 3].map((id) => Visit.build({ id }));
+
+    await readAsStored(Visit.scope('recent'), visits, {});
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toContain('IN (1, 2, 3)');
+    expect(query.mock.calls[0][0]).not.toMatch(/LIMIT|OFFSET/);
+    jest.restoreAllMocks();
+  });
+
+  describe('when redacting copies', () => {
+    const options = { timezone };
+
+    it('copies plain records too', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const records = buildCards().map((card) => card.get({ plain: true }));
+
+      const served = await redactCopies(Card, records, user, options);
+
+      expect(relatedIds(served)).toStrictEqual([[1, 10, 20], [2, null, 21], [3, null, 20]]);
+      expect(relatedIds(records)).toStrictEqual([[1, 10, 20], [2, 11, 21], [3, null, 20]]);
+      jest.restoreAllMocks();
+    });
+
+    it('empties the related record of a record holding a length', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Film = sequelize.define('films', { length: Sequelize.INTEGER });
+      Film.belongsTo(Account, { as: 'account' });
+      const include = cardIncludes.slice(0, 1);
+      const film = Film.build({ id: 1, length: 0, account: { id: 11 } }, { include });
+
+      const [served] = await redactCopies(Film, [film], user, options);
+
+      expect(served.account).toBeNull();
+      jest.restoreAllMocks();
+    });
+
+    it('empties a related record set on the instance alone', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const card = Card.build({ id: 1 });
+      card.account = Account.build({ id: 11 });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect(served.account).toBeNull();
+      expect(card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['an empty timezone', { timezone: '' }, user],
+      ['fields given as a list', { timezone, fields: { cards: ['id', 'account'] } }, user],
+      ['no options of fields', { timezone, fields: undefined }, user],
+    ])('empties the related record with %s', async (_name, given, reader) => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+
+      const served = await redactCopies(Card, buildCards(), reader, given);
+
+      expect(relatedIds(served)).toStrictEqual([[1, 10, 20], [2, null, 21], [3, null, 20]]);
+      const [{ where }] = Account.findAll.mock.calls[0];
+      expect(where).toMatchObject({ organization: { [Sequelize.Op.eq]: 'own' } });
+      jest.restoreAllMocks();
+    });
+
+    it('empties the relation and warns when its scope cannot be checked', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      scopeManager.getScopeForUser.mockRejectedValue(new Error('Missing required renderingId'));
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation();
+      const records = buildCards();
+
+      const served = await redactCopies(Card, records, {}, options);
+
+      expect(relatedIds(served)).toStrictEqual([[1, null, 20], [2, null, 21], [3, null, 20]]);
+      expect(relatedIds(records)).toStrictEqual([[1, 10, 20], [2, 11, 21], [3, null, 20]]);
+      expect(warn.mock.calls).toStrictEqual([[
+        'Related accounts records served empty, their scope could not be checked: Missing required renderingId',
+      ]]);
+      jest.restoreAllMocks();
+    });
+
+    it('warns once for a collection whose records and keys cannot be checked', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      scopeManager.getScopeForUser.mockRejectedValue(new Error('server unreachable'));
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation();
+      const values = { id: 1, accountId: 10, account: { id: 10 } };
+      const card = Card.build(values, { include: cardIncludes });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect([served.account, served.accountId]).toStrictEqual([null, null]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      jest.restoreAllMocks();
+    });
+
+    it('checks the scopes of the user it is given', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const reader = { id: 2, renderingId: 3 };
+      const values = { id: 1, accountId: 11, account: { id: 11 } };
+      const card = Card.build(values, { include: cardIncludes });
+
+      await redactCopies(Card, [card], reader, options);
+
+      const { calls } = scopeManager.scopeAppliesToRelatedRecords.mock;
+      const readers = [...calls, ...scopeManager.getScopeForUser.mock.calls]
+        .map(([given]) => given);
+      expect(readers.length).toBeGreaterThan(0);
+      expect(readers.every((given) => given === reader)).toBe(true);
+      jest.restoreAllMocks();
+    });
+
+    it('serves frozen records, emptied on a copy only where needed', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const records = [10, 11].map((id) => Object.freeze({ id, account: Object.freeze({ id }) }));
+
+      const served = await redactCopies(Card, records, user, options);
+
+      expect(served[0]).toBe(records[0]);
+      expect(served[1]).toStrictEqual({ id: 11, account: null });
+      expect(records[1].account).toStrictEqual({ id: 11 });
+      jest.restoreAllMocks();
+    });
+
+    it('returns the record given when the relation set on the instance alone is visible', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const card = Card.build({ id: 1 });
+      card.account = Account.build({ id: 10 });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect(served).toBe(card);
+      jest.restoreAllMocks();
+    });
+
+    it('empties a relation loaded as null then set on the instance', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const card = Card.build({ id: 1, account: null }, { include: cardIncludes });
+      card.account = Account.build({ id: 11 });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect([served.account, served.get({ plain: true }).account]).toStrictEqual([null, null]);
+      expect(card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it('empties a key without running the setter of its model', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Badge = sequelize.define('badges', {
+        accountId: {
+          type: Sequelize.INTEGER,
+          set(value) { this.setDataValue('accountId', Number(value.toString())); },
+        },
+      });
+      Badge.belongsTo(Account, { as: 'account', foreignKey: 'accountId' });
+      const badge = Badge.build({ id: 1, accountId: 11 });
+
+      const [served] = await redactCopies(Badge, [badge], user, options);
+
+      expect([served.accountId, badge.accountId]).toStrictEqual([null, 11]);
+      jest.restoreAllMocks();
+    });
+
+    it('keeps a visible related record whose key is a string', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const records = [{ id: 1, account: { id: '10' } }, { id: 2, account: { id: '11' } }];
+
+      const served = await redactCopies(Card, records, user, options);
+
+      expect(served.map(({ account }) => account)).toStrictEqual([{ id: '10' }, null]);
+      jest.restoreAllMocks();
+    });
+
+    it('empties and warns about a related record loaded without its key', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation();
+
+      const [served] = await redactCopies(Card, [{ id: 1, account: { organization: 'other' } }], user, options);
+
+      expect(served.account).toBeNull();
+      expect(warn.mock.calls).toStrictEqual([[
+        'Related accounts records served empty, their scope could not be checked: loaded without their primary key',
+      ]]);
+      jest.restoreAllMocks();
+    });
+
+    it('empties a related record loaded through another one', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Charge = sequelize.define('charges', {});
+      Charge.belongsTo(Card, { as: 'card' });
+      const [, card] = buildCards();
+      const charge = Charge.build({ id: 1 });
+      charge.card = card;
+
+      const [served] = await redactCopies(Charge, [charge], user, options);
+
+      expect([served.card.id, served.card.account, served.card.holder.id])
+        .toStrictEqual([2, null, 21]);
+      expect(served.card).toBeInstanceOf(Card);
+      expect(charge.card).toBe(card);
+      expect(card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it('follows related records that point back to each other', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Person = sequelize.define('persons', {});
+      Person.belongsTo(Person, { as: 'partner' });
+      Person.belongsTo(Account, { as: 'account' });
+      const one = { id: 1, account: { id: 10 } };
+      const two = { id: 2, account: { id: 11 }, partner: one };
+      one.partner = two;
+
+      const [served] = await redactCopies(Person, [one], user, options);
+
+      expect([served.account.id, served.partner.account]).toStrictEqual([10, null]);
+      expect(served.partner.partner).toBe(served);
+      expect(two.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it('empties a related record read through a getter of its own', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const account = Account.build({ id: 11 });
+      const card = Object.defineProperty({ id: 1 }, 'account', { get: () => account, enumerable: true });
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect([served.account, card.account]).toStrictEqual([null, account]);
+      jest.restoreAllMocks();
+    });
+
+    it('serves a copy whose emptied key can be set and saved', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const hiddenCard = Card.build({ id: 2, accountId: 11 });
+
+      const [served] = await redactCopies(Card, [hiddenCard], user, options);
+      expect(served.accountId).toBeNull();
+      served.accountId = 12;
+
+      expect([served.accountId, served.getDataValue('accountId')]).toStrictEqual([12, 12]);
+      expect(served.changed()).toContain('accountId');
+      expect(hiddenCard.accountId).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it('empties a key whose getter does not accept null', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Pass = sequelize.define('passes', {
+        accountId: {
+          type: Sequelize.INTEGER,
+          get() { return this.getDataValue('accountId').toString(); },
+        },
+      });
+      Pass.belongsTo(Account, { as: 'account', foreignKey: 'accountId' });
+      const pass = Pass.build({ id: 1, accountId: 11 });
+
+      const [served] = await redactCopies(Pass, [pass], user, options);
+
+      expect([served.accountId, pass.accountId]).toStrictEqual([null, '11']);
+      jest.restoreAllMocks();
+    });
+
+    it('empties what a related record read through a getter of its class holds', async () => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      const Charge = sequelize.define('charges', {});
+      Charge.belongsTo(Card, { as: 'card' });
+      const [, card] = buildCards();
+      class CustomCharge { get card() { return this.held; } }
+      const charge = Object.assign(new CustomCharge(), { id: 1, held: card });
+
+      const [served] = await redactCopies(Charge, [charge], user, options);
+
+      expect([served.card.id, served.card.account]).toStrictEqual([2, null]);
+      expect(charge.card.account.id).toBe(11);
+      jest.restoreAllMocks();
+    });
+
+    it.each(['get', 'value'])('drops from a copy the smart field %s an earlier serialization wrote', async (getter) => {
+      expect.hasAssertions();
+      setup({ flagged: ['accounts'] });
+      Interface.Schemas.schemas.cards.fields.push({
+        field: 'accountLabel', type: 'String', isVirtual: true, [getter]: ({ account }) => account?.id,
+      });
+      const [, card] = buildCards();
+      card.accountLabel = 'account 11';
+
+      const [served] = await redactCopies(Card, [card], user, options);
+
+      expect(served.accountLabel).toBeUndefined();
+      expect(card.accountLabel).toBe('account 11');
+      jest.restoreAllMocks();
+    });
   });
 });
