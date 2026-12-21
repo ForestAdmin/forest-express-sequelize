@@ -47,7 +47,7 @@ class ResourcesGetter {
     new PrimaryKeysManager(this._model).annotateRecords(records);
     if (!this._redact) return records;
     const { fields, timezone } = this._params;
-    await redactForeignKeys(this._model, records, fields?.[this._model.name], this._user, timezone);
+    await redactForeignKeys(this._model, records, fields, this._user, timezone);
     return redactRelatedRecords(this._model, records, this._user, timezone);
   }
 
