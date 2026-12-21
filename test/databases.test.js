@@ -4647,6 +4647,38 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           expect([city, userId]).toStrictEqual(['Paris', 201]);
         }));
 
+        it('checks a relation given as a bare key', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(1);
+          const records = [{ id: 1, user: 100 }, { id: 2, user: 201 }];
+
+          const served = await redactCopies(models.address, records, user, baseParams);
+
+          expect(served.map((record) => record.user)).toStrictEqual([100, null]);
+        }));
+
+        it('checks a foreign key by its stored value when its model reads it through a getter', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const { sequelize } = models.user;
+          const tag = sequelize.define('tag', {
+            userId: {
+              type: Sequelize.INTEGER,
+              get() {
+                const value = this.getDataValue('userId');
+                return value === null ? value : `U-${value}`;
+              },
+            },
+          });
+          tag.belongsTo(models.user, { foreignKey: 'userId', constraints: false });
+          await tag.sync({ force: true });
+          await tag.bulkCreate([{ id: 1, userId: 100 }, { id: 2, userId: 201 }]);
+          const records = await tag.findAll({ order: [['id', 'ASC']] });
+
+          const served = await redactCopies(tag, records, user, baseParams);
+
+          expect(served[0]).toBe(records[0]);
+          expect(served[1].userId).toBeNull();
+        }));
+
         it('returns the records given when the scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
           const records = await readAll(models);

@@ -3,7 +3,7 @@ import { logger, Schemas } from 'forest-express';
 import Operators from '../utils/operators';
 import QueryUtils from '../utils/query';
 import SequelizeCompatibility from '../utils/sequelize-compatibility';
-import { copyRecord, valuesOf, writeOnCopy } from '../utils/sequelize-record-copy';
+import { copyRecord, valuesOf as valuesOfRecord, writeOnCopy } from '../utils/sequelize-record-copy';
 import QueryOptions from './query-options';
 
 const TO_ONE = ['BelongsTo', 'HasOne'];
@@ -20,6 +20,9 @@ function primaryKeysOf(model) {
   const names = Object.keys(model.primaryKeys);
   const { OR } = Operators.getInstance({ Sequelize: model.sequelize.constructor });
   const comparable = (value) => (['number', 'bigint'].includes(typeof value) ? String(value) : value);
+  // A related record given as its bare key, which the serializer accepts as a relationship id.
+  const valuesOf = (record) => (typeof record === 'object' || names.length !== 1
+    ? valuesOfRecord(record) : { [names[0]]: record });
   return {
     names,
     isKeyed: (record) => names.every((name) => (valuesOf(record)[name] ?? null) !== null),
@@ -105,7 +108,9 @@ async function redactKeysOf(
   ));
 
   await Promise.all(associations.map(async ({ foreignKey, targetKey, target }) => {
-    const keys = [...new Set(records.map((record) => record?.[foreignKey]))]
+    // Read as stored: a getter on the key would give a value the scope query cannot match.
+    const storedKey = (record) => (record ? valuesOfRecord(record)[foreignKey] : undefined);
+    const keys = [...new Set(records.map(storedKey))]
       .filter((key) => key !== null && key !== undefined);
     if (!keys.length) return;
 
@@ -130,8 +135,8 @@ async function redactKeysOf(
     }
 
     records
-      .filter((record) => keys.includes(record?.[foreignKey])
-        && !visibleKeys.has(String(record[foreignKey])))
+      .filter((record) => keys.includes(storedKey(record))
+        && !visibleKeys.has(String(storedKey(record))))
       .forEach((record) => hide(record, foreignKey));
   }));
 }
@@ -176,12 +181,13 @@ async function readAsStored(model, records, options) {
 
 /** The related records a record holds loaded, less those hidden: [relation, record, its model]. */
 const relatedRecordsOf = (model, record, hidden) => toOneOf(model)
-  .filter(({ as }) => record[as] && !hidden.get(record)?.has(as))
+  .filter(({ as }) => typeof record[as] === 'object' && record[as] && !hidden.get(record)?.has(as))
   .map(({ as, target }) => [as, record[as], target]);
 
 /** Every key and related record to hide, however deep the related records were loaded. */
 async function findHidden(model, records, user, timezone, output, seen = new Set()) {
-  const unseen = [...new Set(records)].filter((record) => record && !seen.has(record));
+  const unseen = [...new Set(records)]
+    .filter((record) => typeof record === 'object' && record && !seen.has(record));
   if (!unseen.length) return;
   unseen.forEach((record) => seen.add(record));
 
