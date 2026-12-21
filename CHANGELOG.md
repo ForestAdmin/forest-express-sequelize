@@ -1,3 +1,10 @@
+## [9.8.2](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.8.1...v9.8.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **scopes:** apply related scopes to the filters of getAll and to serialize ([#1165](https://github.com/ForestAdmin/forest-express-sequelize/issues/1165)) ([2e1c53a](https://github.com/ForestAdmin/forest-express-sequelize/commit/2e1c53a62dba4ebce3a7f948e90abccef3b06f68))
+
 ## [9.8.1](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.8.0...v9.8.1) (2026-12-21)
 
 
