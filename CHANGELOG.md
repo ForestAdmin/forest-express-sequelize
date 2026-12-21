@@ -1,3 +1,10 @@
+## [9.8.1](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.8.0...v9.8.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **scopes:** read a related record's foreign key as its relation is served ([#1164](https://github.com/ForestAdmin/forest-express-sequelize/issues/1164)) ([e160b88](https://github.com/ForestAdmin/forest-express-sequelize/commit/e160b884173cc191bcf1a7c03f56a542499d5002))
+
 # [9.8.0](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.7.3...v9.8.0) (2026-12-04)
 
 
