@@ -61,10 +61,12 @@ function primaryKeyCondition(model, { where, include }, alias) {
 
 /**
  * The BelongsTo associations of model whose foreign key is `field`: several may share one key. A
- * foreign key that is also a primary key identifies the record itself, so it has none.
+ * foreign key that is also a primary key, named by its attribute or its column, identifies the
+ * record itself, so it has none.
  */
 function belongsToOfKey(model, field) {
-  if (model.primaryKeyAttributes.includes(field)) return [];
+  const keys = model.primaryKeyAttributes.flatMap((key) => [key, model.rawAttributes[key].field]);
+  if (keys.includes(field)) return [];
   return _.values(model.associations).filter((association) => (
     association.associationType === 'BelongsTo'
       && [association.foreignKey, association.identifierField].includes(field)

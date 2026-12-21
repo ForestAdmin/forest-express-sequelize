@@ -5236,6 +5236,42 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           expect(await listBy(scan, keyIs('badge:userId', 201))).toStrictEqual([1]);
         }));
 
+        it('filters on a related primary key named by its column as stored', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const { sequelize } = models.user;
+          const badge = sequelize.define('badge', {
+            userId: { type: Sequelize.INTEGER, primaryKey: true, field: 'user_id' },
+          });
+          const scan = sequelize.define('scan', { name: { type: Sequelize.STRING } });
+          badge.belongsTo(models.user, { foreignKey: 'userId', constraints: false });
+          scan.belongsTo(badge, { foreignKey: 'badgeId', constraints: false });
+          await badge.sync({ force: true });
+          await scan.sync({ force: true });
+          Interface.Schemas.schemas.badge = {
+            name: 'badge',
+            idField: 'userId',
+            primaryKeys: ['userId'],
+            isCompositePrimary: false,
+            fields: [{ field: 'userId', type: 'Number', columnName: 'user_id' }],
+          };
+          Interface.Schemas.schemas.scan = {
+            name: 'scan',
+            idField: 'id',
+            primaryKeys: ['id'],
+            isCompositePrimary: false,
+            fields: [
+              { field: 'id', type: 'Number' },
+              { field: 'badge', type: 'Number', reference: 'badge.userId' },
+            ],
+          };
+          await badge.create({ userId: 201 });
+          await scan.create({ id: 1, badgeId: 201 });
+
+          expect(await listBy(scan, keyIs('badge:user_id', 201))).toStrictEqual([1]);
+          expect(await listBy(scan, { field: 'badge:user_id', operator: 'blank', value: null }))
+            .toStrictEqual([]);
+        }));
+
         it('lists the key a request names as the relation is served', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
           const invoice = await defineInvoices(models);
@@ -5247,6 +5283,21 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
 
           expect(records.map(({ address }) => address && address.userId))
             .toStrictEqual([100, null, null, null, null]);
+        }));
+
+        it('reads the key a request names on one record as the list does', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const invoice = await defineInvoices(models);
+          const params = {
+            ...invoiceParams, fields: { invoice: 'id,address', address: 'userId' }, recordId: 3,
+          };
+
+          const record = await new ResourceGetter(invoice, params, user).perform();
+          const options = { redactRelatedRecords: false };
+          const stored = await new ResourceGetter(invoice, params, user, options).perform();
+
+          expect(record.address.userId).toBeNull();
+          expect(stored.address.userId).toBe(50);
         }));
 
         it('exports the key a request names as the relation is served', () => withRelatedScopes(async ({ models }) => {
