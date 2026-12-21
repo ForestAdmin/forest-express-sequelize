@@ -4679,6 +4679,47 @@ jest.spyOn(scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false
           expect(served[1].userId).toBeNull();
         }));
 
+        it('checks a foreign key against the stored key of a related record read through a getter', () => withRelatedScopes(async ({ models }) => {
+          expect.assertions(2);
+          const { sequelize } = models.user;
+          const badge = sequelize.define('badge', {
+            code: {
+              type: Sequelize.STRING,
+              unique: true,
+              get() {
+                const value = this.getDataValue('code');
+                return value === null ? value : value.toUpperCase();
+              },
+            },
+            level: Sequelize.STRING,
+          });
+          const pass = sequelize.define('pass', { badgeCode: Sequelize.STRING });
+          pass.belongsTo(badge, { foreignKey: 'badgeCode', targetKey: 'code', constraints: false });
+          const { schemas } = Interface.Schemas;
+          schemas.badge = {
+            ...schemas.address,
+            name: 'badge',
+            fields: [
+              { field: 'id', type: 'Number', columnName: 'id' },
+              { field: 'level', type: 'String', columnName: 'level' },
+            ],
+          };
+          try {
+            await badge.sync({ force: true });
+            await pass.sync({ force: true });
+            await badge.bulkCreate([{ id: 1, code: 'abc', level: 'shown' }, { id: 2, code: 'xyz', level: 'hidden' }]);
+            await pass.bulkCreate([{ id: 1, badgeCode: 'abc' }, { id: 2, badgeCode: 'xyz' }]);
+            const records = await pass.findAll({ order: [['id', 'ASC']] });
+
+            const served = await redactCopies(pass, records, user, baseParams);
+
+            expect(served[0]).toBe(records[0]);
+            expect(served[1].badgeCode).toBeNull();
+          } finally {
+            delete schemas.badge;
+          }
+        }, { badge: { field: 'level', operator: 'equal', value: 'shown' } }, ['badge']));
+
         it('returns the records given when the scope does not apply to related records', () => withRelatedScopes(async ({ models }) => {
           expect.assertions(1);
           const records = await readAll(models);

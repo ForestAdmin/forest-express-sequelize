@@ -125,7 +125,7 @@ async function redactKeysOf(
         ...(scope.include && { include: scope.include }),
         attributes: [targetKey],
       });
-      visibleKeys = new Set(visible.map((record) => String(record[targetKey])));
+      visibleKeys = new Set(visible.map((record) => String(valuesOfRecord(record)[targetKey])));
     } catch (error) {
       warn(
         target.name,
