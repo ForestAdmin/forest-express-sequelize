@@ -337,7 +337,9 @@ class QueryOptions {
   async _filterByTree(filters, timezone, servedColumns = {}) {
     if (!filters) return;
 
-    const filterParser = new FiltersParser(this._schema, timezone, { Sequelize: this._Sequelize });
+    const filterParser = new FiltersParser(this._schema, timezone, {
+      Sequelize: this._Sequelize, connection: this._model.sequelize,
+    });
     const whereClause = await filterParser.perform(filters);
     const whereKeys = _.mapKeys(servedColumns, (column, field) => filterParser.formatField(field));
     this._where.push(_.isEmpty(whereKeys)
