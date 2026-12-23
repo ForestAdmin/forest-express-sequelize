@@ -1,7 +1,15 @@
-/** The connection defining the model, or the only one there is. */
+/**
+ * The connection defining the model, or the only one there is. When several define it, the last one
+ * as forest-express does, or none if their dialects differ, since the pattern depends on it.
+ */
 function findConnection(connections, modelName) {
   const all = Object.values(connections ?? {});
-  return all.find(({ models }) => models?.[modelName]) ?? (all.length === 1 ? all[0] : undefined);
+  if (all.length === 1) return all[0];
+
+  const defining = all.filter(({ models }) => models?.[modelName]);
+  const last = defining[defining.length - 1];
+  const sameDialect = defining.every(({ options }) => options?.dialect === last.options?.dialect);
+  return sameDialect ? last : undefined;
 }
 
 function makeParseFilter(FiltersParser, publicExports) {

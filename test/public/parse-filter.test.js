@@ -33,13 +33,19 @@ describe('parseFilter', () => {
   describe('connection given to the parser', () => {
     const first = { models: { users: {} } };
     const second = { models: { books: {} } };
+    const usersOn = (dialect) => ({ models: { users: {} }, options: { dialect } });
+    const mysql = usersOn('mysql');
+    const otherMysql = usersOn('mysql');
+    const postgres = usersOn('postgres');
 
     it.each([
       ['the one defining the model', { first, second }, 'books', second],
       ['the only one, for an unknown model', { first }, 'other', first],
       ['none, for an unknown model among several', { first, second }, 'other', undefined],
+      ['the last one, for a model defined twice', { mysql, otherMysql }, 'users', otherMysql],
+      ['none, for a model defined on two dialects', { postgres, mysql }, 'users', undefined],
     ])('should be %s', async (label, connections, name, connection) => {
-      expect.assertions(1);
+      expect.assertions(2);
 
       const { FakeFiltersParser } = setup();
       const opts = { Sequelize: 'fake', connections };
@@ -48,6 +54,7 @@ describe('parseFilter', () => {
       await parseFilter({}, { name }, 'Europe/Paris');
 
       expect(FakeFiltersParser.mock.calls[0][2]).toStrictEqual({ ...opts, connection });
+      expect(FakeFiltersParser.mock.calls[0][2].connection).toBe(connection);
     });
   });
 
