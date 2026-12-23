@@ -1,3 +1,10 @@
+## [9.8.3](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.8.2...v9.8.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **filters:** match the value of text operators literally ([#1166](https://github.com/ForestAdmin/forest-express-sequelize/issues/1166)) ([5e7981f](https://github.com/ForestAdmin/forest-express-sequelize/commit/5e7981fdf072af1dcd5fa6ec0b72d511989e212f))
+
 ## [9.8.2](https://github.com/ForestAdmin/forest-express-sequelize/compare/v9.8.1...v9.8.2) (2026-12-21)
 
 
