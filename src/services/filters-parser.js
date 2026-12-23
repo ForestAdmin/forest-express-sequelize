@@ -2,13 +2,23 @@ import {
   BaseFiltersParser, BaseOperatorDateParser, Schemas, SchemaUtils,
 } from 'forest-express';
 import Operators from '../utils/operators';
+import LikePattern from '../utils/like-pattern';
 import { NoMatchingOperatorError } from './errors';
 
 const { getReferenceSchema, getReferenceField } = require('../utils/query');
 
+/**
+ * @param {*} modelSchema
+ * @param {string} timezone
+ * @param {{ Sequelize: *, connection?: import('sequelize').Sequelize }} options the connection is
+ * the one the condition will run on
+ */
 function FiltersParser(modelSchema, timezone, options) {
   this.OPERATORS = Operators.getInstance(options);
   this.operatorDateParser = new BaseOperatorDateParser({ operators: this.OPERATORS, timezone });
+
+  const likePattern = (value, wildcards) =>
+    LikePattern.literalLikePattern(options.connection, value, wildcards);
 
   this.perform = async (filtersString) =>
     BaseFiltersParser.perform(
@@ -64,13 +74,13 @@ function FiltersParser(modelSchema, timezone, options) {
       case 'before':
         return { [this.OPERATORS.LT]: value };
       case 'contains':
-        return { [this.OPERATORS.LIKE]: `%${value}%` };
+        return { [this.OPERATORS.LIKE]: likePattern(value, { prefix: '%', suffix: '%' }) };
       case 'starts_with':
-        return { [this.OPERATORS.LIKE]: `${value}%` };
+        return { [this.OPERATORS.LIKE]: likePattern(value, { suffix: '%' }) };
       case 'ends_with':
-        return { [this.OPERATORS.LIKE]: `%${value}` };
+        return { [this.OPERATORS.LIKE]: likePattern(value, { prefix: '%' }) };
       case 'not_contains':
-        return { [this.OPERATORS.NOT_LIKE]: `%${value}%` };
+        return { [this.OPERATORS.NOT_LIKE]: likePattern(value, { prefix: '%', suffix: '%' }) };
       case 'present':
         return { [this.OPERATORS.NE]: null };
       case 'not_equal':

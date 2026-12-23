@@ -30,6 +30,27 @@ describe('parseFilter', () => {
     expect(perform).toHaveBeenCalledWith(JSON.stringify(filter));
   });
 
+  describe('connection given to the parser', () => {
+    const first = { models: { users: {} } };
+    const second = { models: { books: {} } };
+
+    it.each([
+      ['the one defining the model', { first, second }, 'books', second],
+      ['the only one, for an unknown model', { first }, 'other', first],
+      ['none, for an unknown model among several', { first, second }, 'other', undefined],
+    ])('should be %s', async (label, connections, name, connection) => {
+      expect.assertions(1);
+
+      const { FakeFiltersParser } = setup();
+      const opts = { Sequelize: 'fake', connections };
+      const parseFilter = makeParseFilter(FakeFiltersParser, { opts });
+
+      await parseFilter({}, { name }, 'Europe/Paris');
+
+      expect(FakeFiltersParser.mock.calls[0][2]).toStrictEqual({ ...opts, connection });
+    });
+  });
+
   it('should throw an error when the liana is not initialized', () => {
     expect.assertions(1);
 
