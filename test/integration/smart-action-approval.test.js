@@ -1,6 +1,7 @@
 // `liana.init` only takes effect once per process, so the tests share one setup.
 /* eslint-disable jest/no-hooks */
 const Interface = require('forest-express');
+const ipWhitelist = require('forest-express/dist/services/ip-whitelist');
 const Sequelize = require('sequelize');
 const databases = require('../databases');
 const liana = require('../../src');
@@ -60,8 +61,7 @@ describe('integration > a smart action that requires an approval', () => {
         segments: [],
       }),
     });
-    jest.spyOn(forestAdminClient, 'getIpWhitelistConfiguration')
-      .mockResolvedValue({ isFeatureEnabled: false, ipRules: [] });
+    jest.spyOn(ipWhitelist, 'retrieve').mockResolvedValue();
 
     const connections = {};
     await Promise.all(targets.map(async ({ connectionManager, collection }) => {
